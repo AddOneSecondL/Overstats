@@ -1,6 +1,6 @@
 """Deterministic, sample-aware awards. Scores describe visible statistics only."""
 from math import isfinite
-from statistics import median
+from statistics import mean
 
 METRICS = {
     "finalHit": ("最后一击", 1), "heroDamage": ("伤害", 1),
@@ -65,7 +65,7 @@ def compare(record, references, minimum, *, lobby=False):
             percentile = 100 * (wins + .5 * ties + 2) / (len(values) + 4)
         weighted += percentile * weight
         mass += weight
-        evidence.append({"key": key, "value": current, "baseline": median(values), "score": percentile})
+        evidence.append({"key": key, "value": current, "baseline": mean(values), "score": percentile})
     if len(evidence) < 3 or "death" not in {e["key"] for e in evidence} or mass < .6:
         return None
     return weighted / mass, sorted(evidence, key=lambda e: e["score"], reverse=True)

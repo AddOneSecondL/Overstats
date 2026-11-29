@@ -27,6 +27,7 @@ NIGHT = SimpleNamespace(
     MUTED=(152, 167, 187),
     FAINT=(112, 127, 148),
     ACCENT=(249, 158, 26),
+    ROSTER_PLAYED=(249, 158, 26),
     WIN=(88, 214, 160),
     LOSS=(242, 108, 130),
     DRAW=(243, 195, 109),
@@ -140,6 +141,7 @@ DAY = SimpleNamespace(
         "MUTED": (108, 94, 78),
         "FAINT": (112, 97, 80),
         "ACCENT": (178, 86, 6),
+        "ROSTER_PLAYED": (178, 86, 6),
         "WIN": (30, 118, 80),
         "LOSS": (176, 44, 58),
         "DRAW": (142, 94, 6),
@@ -242,6 +244,106 @@ DAY = SimpleNamespace(
     }
 )
 
+MERCY_DAY = SimpleNamespace(**{
+    **vars(DAY),
+    "INK": (136, 47, 94),
+    "TEXT": (118, 57, 111),
+    "MUTED": (132, 72, 110),
+    "FAINT": (134, 77, 116),
+    "ACCENT": (183, 48, 119),
+    "WIN": (37, 108, 91),
+    "LOSS": (171, 51, 96),
+    "DRAW": (149, 96, 36),
+    "INFO": (98, 69, 150),
+    "TEAL": (115, 67, 129),
+    "PURPLE": (123, 73, 151),
+    "SURFACE": (255, 246, 250, 215),
+    "SURFACE_RAISED": (250, 226, 237, 248),
+    "SURFACE_SUNKEN": (248, 221, 235, 232),
+    "STROKE": (161, 81, 119, 63),
+    "HAIRLINE": (134, 68, 101, 46),
+    "SCRIM": (255, 232, 244),
+    "BANNER_SCRIM": (246, 234, 194, 237),
+    "AWARD_SCRIM": (238, 218, 178, 224),
+    "MAP_SCRIM": (240, 226, 172, 225, 243),
+    "ROW_SCRIM": (245, 224, 229, 247),
+    "STAT_SCRIM": (244, 218, 232),
+    "CHIP": (95, 44, 78, 236),
+    "CHIP_TEXT": (255, 220, 242),
+    "CHIP_MUTED": (233, 174, 211),
+    "PERK_PLATE": (95, 44, 78, 236),
+    "ROLE_ICON": (118, 57, 111),
+    "MAP_ICON": (118, 57, 111),
+    "RANK_TEXT": (136, 47, 94),
+    "STAT_LABEL": (136, 47, 94),
+    "STAT_RATE": (136, 47, 94),
+    "STAT_MAP": (132, 72, 110),
+    "PORTRAIT_EDGE": (150, 75, 114, 137),
+    "MODE_COMP": (255, 179, 205),
+    "MODE_QUICK": (225, 201, 255),
+    "ROLE_COLORS": {"Tank": (113, 82, 159), "Damage": (177, 75, 106), "Support": (44, 115, 97)},
+    "GRADE_COLORS": {"S": (161, 101, 29), "A": (36, 109, 91), "B": (103, 72, 159), "C": (146, 76, 134), "D": (138, 75, 100)},
+    "WEATHER_COLORS": {"晴": (205, 115, 128), "云": (195, 164, 213), "阴": (156, 132, 170), "雨": (106, 94, 149)},
+    "ACTIVITY_PALETTE": [(174, 65, 119), (116, 83, 170), (52, 123, 104), (177, 103, 67),
+                         (162, 71, 146), (74, 102, 168), (146, 110, 48)],
+    "CHART_BASE": (255, 240, 247),
+    "CHART_AREA": (246, 214, 233),
+    "CHART_TOTAL": (136, 47, 94),
+    "AXIS_TEXT": (125, 71, 119),
+    "AXIS_LABEL": (125, 71, 119),
+    "AXIS_EMPTY": (125, 71, 119),
+    "MERCY_BG": ((255, 222, 237), (248, 225, 252)),
+})
+
+MERCY_NIGHT = SimpleNamespace(**{
+    **vars(NIGHT),
+    "INK": (255, 198, 227),
+    "TEXT": (245, 205, 236),
+    "MUTED": (227, 176, 219),
+    "FAINT": (206, 157, 197),
+    "ACCENT": (255, 146, 199),
+    "WIN": (145, 227, 196),
+    "LOSS": (255, 145, 177),
+    "DRAW": (255, 201, 143),
+    "INFO": (205, 176, 248),
+    "TEAL": (236, 171, 236),
+    "PURPLE": (225, 171, 246),
+    "SURFACE": (46, 25, 48, 221),
+    "SURFACE_RAISED": (71, 39, 70, 238),
+    "SURFACE_SUNKEN": (38, 20, 43, 215),
+    "STROKE": (255, 188, 227, 65),
+    "HAIRLINE": (240, 179, 218, 39),
+    "SCRIM": (50, 24, 49),
+    "BANNER_SCRIM": (243, 223, 186, 227),
+    "AWARD_SCRIM": (232, 205, 155, 208),
+    "MAP_SCRIM": (234, 205, 158, 206, 238),
+    "ROW_SCRIM": (237, 210, 217, 246),
+    "STAT_TINT": (37, 18, 42, 75),
+    "TILE_COVER_TINT": (54, 26, 54, 80),
+    "CHIP": (54, 27, 57, 240),
+    "CHIP_TEXT": (255, 215, 240),
+    "CHIP_MUTED": (216, 172, 214),
+    "RANK_TEXT": (241, 188, 228),
+    "STAT_LABEL": (245, 205, 236),
+    "STAT_RATE": (255, 198, 227),
+    "STAT_MAP": (227, 176, 219),
+    "MODE_COMP": (255, 169, 200),
+    "MODE_QUICK": (211, 177, 250),
+    "ROLE_COLORS": {"Tank": (191, 156, 238), "Damage": (249, 162, 182), "Support": (149, 219, 197)},
+    "GRADE_COLORS": {"S": (255, 201, 143), "A": (171, 225, 193), "B": (217, 179, 247),
+                     "C": (243, 160, 221), "D": (208, 155, 180)},
+    "WEATHER_COLORS": {"晴": (242, 155, 162), "云": (201, 167, 225), "阴": (158, 126, 177), "雨": (111, 97, 155)},
+    "ACTIVITY_PALETTE": [(247, 140, 185), (208, 163, 247), (142, 224, 192), (248, 181, 145),
+                         (224, 151, 221), (160, 187, 242), (240, 203, 146)],
+    "CHART_BASE": (46, 26, 49),
+    "CHART_AREA": (93, 47, 89),
+    "CHART_TOTAL": (255, 198, 227),
+    "AXIS_TEXT": (222, 176, 214),
+    "AXIS_LABEL": (222, 176, 214),
+    "AXIS_EMPTY": (222, 176, 214),
+    "MERCY_BG": ((71, 30, 65), (51, 31, 75)),
+})
+
 THEMES = {NIGHT.NAME: NIGHT, DAY.NAME: DAY}
 _ACTIVE_THEME = ContextVar("summary_theme", default=NIGHT)
 
@@ -254,6 +356,10 @@ class _ActiveTheme:
 
 
 C = _ActiveTheme()
+
+
+def enable_mercy_theme():
+    _ACTIVE_THEME.set(MERCY_DAY if C.NAME == "day" else MERCY_NIGHT)
 
 
 def _local_tz():

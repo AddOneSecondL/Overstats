@@ -2,7 +2,8 @@
 from collections import Counter, defaultdict
 import datetime
 import math
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from pypinyin import lazy_pinyin
 
 try:
     from ...map_modes import draw_map_mode_icon
@@ -37,7 +38,8 @@ def competitive(match):
     return "sport" in mode and "fight" not in mode
 
 
-def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x: str(x or "")):
+def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x: str(x or ""), *,
+                      hero_catalog=(), used_heroes=()):
     unique = {}
     for m in matches:
         key = str(m.get("matchId") or "")
@@ -49,6 +51,10 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
     modes = Counter(mode_label(m) for m in rows)
     maps = Counter(str(m["mapGuid"]) for m in rows if m.get("mapGuid"))
     heroes = Counter(canonical(m["heroGuid"]) for m in rows if m.get("heroGuid"))
+    catalog = {canonical(hero) for hero in hero_catalog if hero}
+    observed_heroes = set(heroes)
+    observed_heroes.update(canonical(hero) for hero in used_heroes if hero)
+    played_heroes = catalog & observed_heroes
     map_modes = Counter(map_mode(m.get("mapGuid")) or "未知地图" for m in rows)
     metrics = []
     for label, field in [("击杀", "kill"), ("伤害", "heroDamage"), ("治疗", "cure"), ("阻挡", "resistDamage")]:
@@ -79,6 +85,8 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
         rank_results[queue].append(m.get("matchRet"))
     period_ts = [ts for ts in (number(m.get("beginTs")) for m in period) if ts and ts > 0]
     return {"total":len(rows), "modes":modes.most_common(), "map_modes":map_modes.most_common(),
+            "map_count":len(maps), "used_hero_count":len(played_heroes), "hero_catalog_count":len(catalog),
+            "played_heroes":played_heroes,
             "maps":maps.most_common(3), "heroes":heroes.most_common(3), "metrics":metrics,
             "show_trend":any(competitive(m) for m in period), "trends":dict(trends),
             "estimated_trends":{q: estimate_rank_progress(v, rank_results[q]) for q, v in trends.items()},
@@ -238,6 +246,8 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
                   font=font(11), fill=colors.MUTED, anchor="lm")
     favourites_y = y + 104
     draw.text((zone_b, favourites_y - 14), "赛季常用地图", font=font(14, bold=True), fill=colors.MUTED, anchor="lm")
+    draw.text((zone_b_right, favourites_y - 14), f'本赛季共游玩了 {data["map_count"]} 张地图',
+              font=font(13), fill=colors.TEXT, anchor="rm")
     for idx, (guid, count) in enumerate(data["maps"]):
         row_y = favourites_y + 6 + idx * 32
         share = count / max(1, total)
@@ -276,8 +286,86 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
         if is_kda and delta is not None and abs(delta) >= .005:
             delta_color = colors.WIN if delta > 0 else colors.LOSS
         draw.text((cell_x, cell_y + 56), delta_text, font=font(12, bold=is_kda), fill=delta_color)
+    if data["hero_catalog_count"]:
+        cell_x, cell_y = zone_c + 2 * cell_w, y + 116
+        coverage = f'{data["used_hero_count"]}/{data["hero_catalog_count"]}'
+        draw.text((cell_x, cell_y), "使用英雄数", font=font(14), fill=colors.MUTED)
+        draw.text((cell_x, cell_y + 22), coverage,
+                  font=fit_font(draw, coverage, font, cell_w - 12, 26, 17), fill=colors.INK)
     if partial:
         draw.text((right, bottom - 2), "* 部分对局缺少该项数据", font=font(11), fill=colors.FAINT, anchor="rd")
+
+
+HERO_ROSTER_ROLES = (("Tank", "重装"), ("Damage", "输出"), ("Support", "支援"))
+HERO_ROSTER_TILE = 30
+HERO_ROSTER_GAP = 4
+HERO_ROSTER_COLUMN_GAP = 18
+HERO_ROSTER_TOP = 30
+
+
+def season_hero_columns(hero_catalog, role_for_hero, width):
+    groups = {role: [] for role, _ in HERO_ROSTER_ROLES}
+    for hero, meta in hero_catalog.items():
+        role = role_for_hero(hero)
+        if role in groups:
+            name = meta.get("name") or "?"
+            groups[role].append((hero, name))
+
+    def pinyin_key(item):
+        name = item[1].casefold()
+        letters = "".join(lazy_pinyin(name))
+        return "".join(character for character in letters if character.isalnum()), name
+
+    column_width = (width - 2 * HERO_ROSTER_COLUMN_GAP) // 3
+    pitch = HERO_ROSTER_TILE + HERO_ROSTER_GAP
+    capacity = max(1, (column_width + HERO_ROSTER_GAP) // pitch)
+    columns = []
+    for role, label in HERO_ROSTER_ROLES:
+        ordered = sorted(groups[role], key=pinyin_key)
+        row_count = max(1, math.ceil(len(ordered) / capacity))
+        per_row = max(1, math.ceil(len(ordered) / row_count))
+        rows = [ordered[index:index + per_row] for index in range(0, len(ordered), per_row)]
+        columns.append((label, rows))
+    return columns
+
+
+def season_hero_height(columns):
+    rows = max((len(rows) for _, rows in columns), default=0)
+    return HERO_ROSTER_TOP + (HERO_ROSTER_TILE + HERO_ROSTER_GAP) * rows - HERO_ROSTER_GAP if rows else 0
+
+
+def draw_season_heroes(canvas, draw, columns, portraits, played, x, y, width, font, colors):
+    size = HERO_ROSTER_TILE
+    pitch = size + HERO_ROSTER_GAP
+    column_width = (width - 2 * HERO_ROSTER_COLUMN_GAP) // 3
+    height = season_hero_height(columns)
+    draw.line((x, y, x + width, y), fill=colors.HAIRLINE, width=1)
+    for column, (label, rows) in enumerate(columns):
+        column_x = x + column * (column_width + HERO_ROSTER_COLUMN_GAP)
+        if column:
+            divider = column_x - HERO_ROSTER_COLUMN_GAP // 2
+            draw.line((divider, y + 10, divider, y + height - 1), fill=colors.HAIRLINE, width=1)
+        draw.text((column_x, y + 15), label, font=font(14, bold=True), fill=colors.MUTED, anchor="lm")
+        for row, heroes in enumerate(rows):
+            for index, (hero, name) in enumerate(heroes):
+                left = column_x + index * pitch
+                top = y + HERO_ROSTER_TOP + row * pitch
+                box = (left, top, left + size - 1, top + size - 1)
+                active = hero in played
+                border = colors.ROSTER_PLAYED if active else (138, 138, 138)
+                draw.rounded_rectangle(box, radius=RADIUS_CHIP, fill=colors.SURFACE_RAISED)
+                image = portraits.get(hero)
+                if image is None:
+                    draw.text((left + size / 2, top + size / 2), name[:1],
+                              font=font(13, bold=True), fill=colors.MUTED, anchor="mm")
+                else:
+                    portrait = ImageOps.fit(image.convert("RGBA"), (size, size), Image.Resampling.LANCZOS)
+                    alpha = portrait.getchannel("A")
+                    if not active:
+                        gray = ImageOps.grayscale(portrait)
+                        portrait = Image.merge("RGBA", (gray, gray, gray, alpha))
+                    canvas.paste(portrait, (left, top), ImageChops.multiply(alpha, smooth_mask(size, size, RADIUS_CHIP)))
+                draw.rounded_rectangle(box, radius=RADIUS_CHIP, outline=border, width=2 if active else 1)
 
 
 def fit_font(draw, text, font, width, largest, smallest):

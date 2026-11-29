@@ -855,6 +855,12 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 - `limit`
 - `include_fight`
 - `include_previous_season`
+- `mode` 支持 `快速`、`竞技`、`角斗领域`、`角斗快速`、`角斗竞技`。快速、竞技也可用 `quick`、`competitive`。
+- `map_mode` 支持 `推车`（运载目标）、`占点`（占领要点）、`混合`（攻击/护送）、`机动推进`、`闪点作战`、`攻防阵线`、`攻防作战`等地图玩法名称。
+- `map` 和 `hero` 分别接受地图名和英雄名，英雄支持别名。`search` 接受由空格分隔的地图名、英雄名和地图玩法。
+- `sort` 支持 `击杀`、`助攻`、`死亡`、`伤害`、`治疗`、`阻挡`、`KDA`。也可传对应字段名 `kill`、`assist`、`death`、`heroDamage`、`cure`、`resistDamage`、`kda`。
+
+筛选可组合。指定排序时，先检索选定赛季内的匹配对局，再取最多 20 场。死亡从少到多，其余指标从高到低。同分优先显示较新对局，缺少对应统计的对局排在最后。KDA 为 `(击杀 + 助攻) / max(1, 死亡)`。省略 `sort` 时按时间倒序。只传玩家 ID 会走常规近期查询，当前赛季不足时按原有配置回退上赛季。
 
 **`/api/v2/dashen-match` 返回结构：**
 
@@ -932,6 +938,8 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 
 1. `bnet_id|customer_token + index`
 2. `customer_token + match_id`
+
+按 `index` 查询详情时使用与列表相同的筛选、排序及 `limit`，索引从 0 开始。
 
 `/api/v2/dashen-match/detail/replies` 额外字段：
 
@@ -1133,6 +1141,16 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 
 `/image` 端点直接返回 `image/png` 二进制流。
 
+**图片主题：**
+
+总结、赛季报告、玩家资料、强度、历史段位、英雄威能与双方概览图片按北京时间自动切换主题，07:00–19:00 为日间（书页色），其余时段为夜间。
+
+| 环境变量 | 默认 | 说明 |
+|------|------|------|
+| `OVERSTATS_THEME` | 空 | 设为 `day` 或 `night` 时固定主题，不按时间切换 |
+| `OVERSTATS_THEME_DAY_START` | `7` | 日间主题开始的小时（0–24） |
+| `OVERSTATS_THEME_DAY_END` | `19` | 日间主题结束的小时（0–24） |
+
 ## 4. `dashen_rank_history`
 
 端点：
@@ -1168,6 +1186,8 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
       "competitive": {
         "roles": [
           {
+            "queue_type": "preset",
+            "queue_key": "preset:healer",
             "role_type": "healer",
             "match_sum": 62,
             "win_rate": 53.23,
@@ -1192,6 +1212,8 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
   ]
 }
 ```
+
+历史段位和赛季总结共用 `queue_key`。预设职责和角斗领域各按重装、输出、支援记录，开放职责的综合段位使用 `open:overall`。
 
 ## 5. 其他公共接口
 
@@ -1304,3 +1326,23 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 每名玩家的 `recent_stats.quick` / `recent_stats.competitive` 分别统计快速和竞技最近最多 24 场，按 `beginTs` 倒序、`matchId` 去重，当前赛季不足时尝试上一赛季。两个模式并行补充分页，各限时 10 秒，不请求对局详情。字段包括 `sample_size`（实际场数）、`known_results`、`win_rate`（百分比）、`streak`（连胜正数、连败负数、平局为零）、`incomplete`。胜率为胜场 / 已知结果场数（包含平局）；未知结果不算胜负且中断连胜推断，最新结果未知时 `streak=null`。无战绩显示 `—`，部分读取失败保留已获取样本并在场数后标 `*`。连胜连败最多统计到这 24 场。胜率颜色分界为 45%、55%、70%；连胜或连败达到 5 场加深提示色。
 
 离线验证：`python validation/test_team_overview.py`。测试包含 Base64 校验、分队、英雄排序、上一赛季补齐与失败降级、边框段位顺序、战绩分页/去重/胜率/连胜连败、部分失败、并发限制、HTTP JSON/PNG/400 响应和示例图片渲染，不代表真实账号数据已验证。
+## 生涯人格测试（未完成，暂时隐藏）
+
+**状态：未完成。** 查询页和自动路由入口已暂时隐藏。以下接口仅保留用于内部开发验证，暂不作为对外正式功能推荐；现有代码、标签和样例保留。
+
+`POST /api/v2/career-personality` 返回可解释 JSON；追加 `/image` 返回 PNG。
+
+```json
+{"player":"Player#12345","mode":"quick","xcxtoken":"<XCXTOKEN>"}
+```
+
+`player` 支持九位数字 ID 或完整战网名称；`mode` 为 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。只读全生涯累计，不支持指定赛季、开放或 6v6。当前完整标签覆盖 54 位英雄。
+
+结果包含 `persona` 称号及规则、全量 `heroes`、`dimensions` 偏好与覆盖率、`statistics` 同英雄中位数对照、`data_overlay` 辅助标签、`notes` 数据限制。维度分数不是实力排名；实际团队／独狼行为在证据不足时不判断。标签版本与查询时间均随结果返回。票据仅通过请求体传入。
+
+完整口径与维护说明见 [生涯人格模块](src/modules/career_personality/README.md)。
+
+
+### 大神数据图片与投票身份元数据
+
+`POST /api/v2/dashen-profile` 支持可选 `render: true`，同时传原有 `mode`（`quick` / `competitive`）。返回 `ok: true` 和 `replies`，顺序为 `meta_type: ds_profile_player` 的元数据、base64 图片。元数据 `data.bnet_id` 为本次实际查询玩家的数字 ID，`data.name` 为当前战网名。用于 NB 端在图片发送后展示持久化评价投票，不能以名字作为投票主键。不传 `render` 时保留原有 JSON 格式；原 `/image` 接口不变。投票存储和回调在 NB 端完成。

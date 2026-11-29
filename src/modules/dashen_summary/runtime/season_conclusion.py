@@ -1,7 +1,7 @@
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
 from .season_panels import (
-    build_season_data, draw_rank_panel, draw_season_panel, rank_panel_height, season_chip, season_glow,
-    season_map_wash, season_panel_height,
+    build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, rank_panel_height, season_chip,
+    season_glow, season_hero_columns, season_hero_height, season_map_wash, season_panel_height,
 )
 from ....constants.ranks import rank_info_score_to_strength, stadium_rank
 from ...subroles import draw_subrole_badge, get_subrole
@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import Counter, OrderedDict, defaultdict
-from functools import partial
+from functools import lru_cache, partial
 from math import atan2, ceil, cos, pi, sin
 from io import BytesIO
 from pathlib import Path
@@ -33,13 +33,14 @@ from .dashen import (
     ds_get_single_match,
     get_icon,
     get_fight_match_list,
+    get_live_dashen_season,
     match_rating_recent,
     ranking_dist2,
     season,
 )
 from .match_awards import compare as _compare_award, rates as _award_rates, select_awards, standout_match_keys, record_key as _award_key, grade as _award_grade, METRICS as AWARD_METRICS
 from .teammate_awards import accumulate_award_metrics, select_teammate_awards
-from .season_baseline import parse_count_info, hero_baseline, number as _baseline_number
+from .season_baseline import count_info_used_heroes, parse_count_info, hero_baseline, number as _baseline_number
 from .period_activity import hourly_activity, stacked_activity
 from .summary_perks import PerkCatalog, hero_choices, period_choices, draw_choices
 from ...query_tool import get_cached_asset_path
@@ -48,6 +49,7 @@ from .summary_style import (
     RADIUS_CARD,
     RADIUS_CHIP,
     RADIUS_TILE,
+    enable_mercy_theme,
     horizontal_gradient,
     horizontal_scrim,
     sticker_outline as _sticker_outline,
@@ -62,6 +64,12 @@ from .ow_config import load_ow_config
 from .perf_log import append_perf_log
 from .render_gate import get_global_render_limit, get_global_render_semaphore
 from .stat_reference import get_cached_statmap_summary as _shared_get_cached_statmap_summary
+
+KDA_FIELDS = ("kill", "assist", "death")
+MERCY_HERO_GUID = "207165582859042820"
+MERCY_STICKERS = ("pink-mercy", "wings", "bunny-mercy", "rose-gold-heart", "cherry-blossom",
+                  "compassion", "rose-gold-mercy", "duck", "ribbon")
+MERCY_FRONT_STICKERS = ("bandage-cross", "plaster", "cute-mercy", "cute-vengeance", "swiss-athlete", "ornament")
 
 try:
     from overstats.src.modules.font_resolver import load_font
@@ -906,7 +914,7 @@ def _resolve_me_player_detail(detail, resolved_target):
     root = _detail_root(raw_detail)
     _, me, _ = _find_me(root, resolved_target)
 
-    top_level_hero_list = raw_detail.get("heroList")
+    top_level_hero_list = raw_detail.get("heroList") or root.get("heroList")
     if isinstance(top_level_hero_list, list) and top_level_hero_list:
         merged = dict(me or {})
         merged["heroList"] = top_level_hero_list
@@ -917,6 +925,37 @@ def _resolve_me_player_detail(detail, resolved_target):
     return me
 
 
+def _mercy_only_period(title, period_keys, period_players):
+    minimum = {"今日总结": 5, "昨日总结": 5, "本周总结": 20}.get(title)
+    if minimum is None or len(period_keys) < minimum or "" in period_keys:
+        return False
+    confirmed = set()
+    for match, key, player in period_players:
+        if match.get("heroGuid") and _canonical_hero_guid(match["heroGuid"]) != MERCY_HERO_GUID:
+            return False
+        heroes = (player or {}).get("heroList")
+        if not isinstance(heroes, list) or not heroes:
+            continue
+        played = False
+        for hero in heroes:
+            if not isinstance(hero, dict):
+                return False
+            seconds = _baseline_number(hero.get("userTimeSec"))
+            stat_map = hero.get("statMap")
+            if not seconds and isinstance(stat_map, dict):
+                stat_seconds = _baseline_number(_get_stat_value(stat_map, GAME_TIME_GUID, None))
+                if stat_seconds is not None:
+                    seconds = stat_seconds
+            if seconds == 0:
+                continue
+            if _canonical_hero_guid(hero.get("heroGuid") or hero.get("heroId")) != MERCY_HERO_GUID:
+                return False
+            played = True
+        if played:
+            confirmed.add(key)
+    return confirmed == period_keys
+
+
 def _player_name(player, name_map):
     if not player:
         return "Unknown"
@@ -925,6 +964,122 @@ def _player_name(player, name_map):
 
 def _party_size(me):
     return min(5, max(1, len(me.get("friendBnetIds") or []) + 1))
+
+
+def _champion_party_ids(roster, focus_id):
+    # Roster entries can report only part of a party. Resolve overlapping
+    # reports on the player's side before counting this match.
+    groups = [
+        {player_id, *(str(friend) for friend in player["friendBnetIds"] if friend)}
+        for player_id, player in roster.items()
+        if isinstance(player.get("friendBnetIds"), (list, tuple))
+    ]
+    members = {focus_id}
+    while True:
+        expanded = members.union(*(group for group in groups if group & members))
+        if expanded == members:
+            return members if len(members) > 1 and members <= roster.keys() else set()
+        members = expanded
+
+
+def _champion_hero(player, hero_list=None):
+    hero = max(
+        (item for item in (hero_list or player.get("heroList") or []) if isinstance(item, dict)),
+        key=lambda item: _num(item.get("userTimeSec")),
+        default={},
+    )
+    return _canonical_hero_guid(hero.get("heroGuid") or hero.get("heroId") or player.get("heroGuid"))
+
+
+def _build_champion_squad(matches, detail_pairs, resolved_target):
+    period = {_award_key({"match": match}): match for match in matches}
+    squads = defaultdict(list)
+    seen = set()
+    for match, detail in detail_pairs:
+        key = _award_key({"match": match})
+        if not key or key not in period or key in seen:
+            continue
+        match = period[key]
+        mode = str(match.get("gameMode") or match.get("_seasonSummaryMode") or "").strip().casefold()
+        result = _num(match.get("matchRet"), None)
+        if not mode or result not in (-1, 0, 1, 2):
+            continue
+        root = _detail_root(detail)
+        side, me, names = _find_me(root, resolved_target)
+        focus_id = str((me or {}).get("bnetId") or "")
+        if not focus_id:
+            continue
+        allies = [player for player in root.get(side) or [] if isinstance(player, dict)]
+        roster = {str(player["bnetId"]): player for player in allies if player.get("bnetId")}
+        members = _champion_party_ids(roster, focus_id)
+        if not members:
+            continue
+        seen.add(key)
+        squads[mode, tuple(sorted(members))].append({
+            "match": match, "root": root, "allies": allies, "side": side,
+            "focus_id": focus_id, "names": names, "result": result,
+            "timestamp": _baseline_number(match.get("beginTs")) or 0,
+        })
+
+    candidates = []
+    for (_, members), games in squads.items():
+        wins = [game for game in games if game["result"] == 1]
+        losses = sum(game["result"] not in (0, 1) for game in games)
+        net_wins = len(wins) - losses
+        if len(games) >= 3 and len(wins) >= 2 and net_wins > 0:
+            rank = (net_wins, len(wins) / len(games), max(game["timestamp"] for game in wins))
+            candidates.append((rank, members, len(games), wins))
+    if not candidates:
+        return None
+
+    _, members, game_count, wins = max(candidates, key=lambda candidate: candidate[0])
+    for game in wins:
+        root = game["root"]
+        opponents = root.get("enemyList" if game["side"] == "teammateList" else "teammateList") or []
+        seconds = _num(root.get("gameTimeSec"))
+        players = []
+        for player in [*game["allies"], *opponents]:
+            if not isinstance(player, dict):
+                continue
+            player_id = str(player.get("bnetId") or "")
+            hero_list = root.get("heroList") if player_id == game["focus_id"] else None
+            hero = _champion_hero(player, hero_list)
+            players.append((player_id, {"role": _role_label(hero), "rates": _award_rates(player, seconds)}))
+
+        scores = []
+        for player_id, record in players:
+            if player_id in members:
+                peers = [peer for peer_id, peer in players if peer_id not in members and peer["role"] == record["role"]]
+                comparison = _compare_award(record, peers, 1, lobby=True)
+                if comparison is not None:
+                    scores.append(comparison[0])
+        game["score"] = min(scores) if len(scores) == len(members) else None
+
+    best = max(
+        wins,
+        key=lambda game: (game["score"] is not None, game["score"] or 0, game["timestamp"]),
+    )
+    team = []
+    for player in best["allies"]:
+        player_id = str(player.get("bnetId") or "")
+        is_focus = player_id == best["focus_id"]
+        is_member = player_id in members
+        team.append({
+            "name": (resolved_target.get("full_id") if is_focus else None) or _player_name(player, best["names"]),
+            "avatar": (resolved_target.get("icon_url") if is_focus else None)
+                      or player.get("icon") or player.get("avatar") or player.get("playerIcon"),
+            "hero": _champion_hero(player, best["root"].get("heroList") if is_focus else None),
+            "member": is_member,
+            "kda": tuple(_baseline_number(player.get(stat)) for stat in KDA_FIELDS),
+        })
+    role_order = {"Tank": 0, "Damage": 1, "Support": 2}
+    team.sort(key=lambda player: role_order.get(_role_label(player["hero"]), len(role_order)))
+    return {
+        "lineup": [player for player in team if player["member"]], "team": team, "match": best["match"],
+        "map_guid": best["match"].get("mapGuid") or best["root"].get("mapGuid"),
+        "seconds": _baseline_number(best["root"].get("gameTimeSec")), "timestamp": best["timestamp"],
+        "game_count": game_count,
+    }
 
 
 def _update_counter(counter, key, amount=1):
@@ -1740,6 +1895,13 @@ def _summary_draw(canvas, mode="RGBA"):
     )
 
 
+def _endorser_ids(player):
+    endorsers = player.get("endorserBnetIds")
+    if not isinstance(endorsers, list):
+        return set()
+    return {str(value).strip() for value in endorsers if value is not None and str(value).strip()}
+
+
 def _overall_metrics(stats, matches, detail_pairs, target):
     definitions = [
         ("击杀", "kill"), ("助攻", "assist"), ("死亡", "death"), ("伤害", "heroDamage"),
@@ -1758,18 +1920,19 @@ def _overall_metrics(stats, matches, detail_pairs, target):
         merged=dict(match)
         if me:
             merged.update({k:v for k,v in me.items() if v is not None})
-            if isinstance(me.get("endorserBnetIds"),list):
-                merged["received"]=len(me["endorserBnetIds"])
-            players=(root.get("teammateList") or [])+(root.get("enemyList") or [])
-            # Endorsement lists are sparse: an unendorsed player may omit the field.
-            # One absent list must not discard confirmed outgoing endorsements.
             my_id = str(me.get("bnetId") or target.get("bnet_id") or "").strip()
-            known_lists = [p for p in players if isinstance(p.get("endorserBnetIds"), list)]
-            if my_id and known_lists:
-                recipients = {str(p.get("bnetId")) for p in known_lists
-                              if p.get("bnetId") is not None and str(p["bnetId"]) != my_id
-                              and my_id in {str(v) for v in p["endorserBnetIds"]}}
-                merged["given"] = len(recipients)
+            # Dashen omits the list for players who received zero endorsements.
+            if isinstance(me.get("endorserBnetIds"), list) or _baseline_number(merged.get("received")) is None:
+                merged["received"] = len(_endorser_ids(me) - {my_id})
+            teammates, opponents = root.get("teammateList"), root.get("enemyList")
+            if my_id and teammates and opponents:
+                recipients = {
+                    str(player["bnetId"]).strip() for player in [*teammates, *opponents]
+                    if player.get("bnetId") and str(player["bnetId"]).strip() != my_id
+                    and my_id in _endorser_ids(player)
+                }
+                if recipients or _baseline_number(merged.get("given")) is None:
+                    merged["given"] = len(recipients)
         if root.get("gameTimeSec") is not None:
             merged["gameTimeSec"]=root["gameTimeSec"]
         samples.append(merged)
@@ -1865,7 +2028,8 @@ def _draw_overall_metrics(draw, rows, x, y, cell_w=150, row_h=86):
             average=f"{seconds//60}m {seconds%60:02d}s"
         else:
             total=_fmt_int(row["total"])
-            average=f'{row["average"]:,.1f}'
+            precision = 2 if row["label"] in ("被赞", "点赞") else 1
+            average=f'{row["average"]:,.{precision}f}'
         draw.text((xx,yy),row["label"],font=_load_font(14),fill=C.MUTED)
         font=_fit_text_font(draw,total,cell_w-14,26,17,bold=True)
         draw.text((xx,yy+22),total,font=font,fill=C.INK)
@@ -2227,6 +2391,59 @@ async def _make_period_background(size, matches):
     return _make_background(size)
 
 
+@lru_cache(maxsize=len(MERCY_STICKERS) + len(MERCY_FRONT_STICKERS))
+def _mercy_sticker(name):
+    try:
+        with Image.open(RESOURCE_DIR / "summary_mercy" / f"{name}.png") as source:
+            sticker = source.convert("RGBA")
+    except OSError:
+        return None
+    bounds = sticker.getbbox()
+    return sticker.crop(bounds) if bounds else None
+
+
+def _stamp_mercy_sticker(canvas, name, center, size, angle, opacity, *, fit=None):
+    source = _mercy_sticker(name)
+    if source is None:
+        return
+    sticker = source.copy()
+    sticker.thumbnail((size, size), Image.Resampling.LANCZOS)
+    sticker = sticker.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+    if fit:
+        sticker.thumbnail(fit, Image.Resampling.LANCZOS)
+    sticker.putalpha(sticker.getchannel("A").point(lambda level: level * opacity // 255))
+    x, y = center
+    canvas.alpha_composite(sticker, (x - sticker.width // 2, y - sticker.height // 2))
+
+
+def _make_mercy_background(size):
+    width, height = size
+    background = horizontal_gradient(size, *C.MERCY_BG).convert("RGBA")
+    for row, y in enumerate(range(24, height + 75, 185)):
+        for column in range(7):
+            x = round(width * column / 6) + ((row * 17 + column * 11) % 37 - 18)
+            offset_y = (row * 23 + column * 29) % 65 - 32
+            sticker = MERCY_STICKERS[(row * 5 + column * 2) % len(MERCY_STICKERS)]
+            side = 104 + (row * 7 + column * 13) % 58
+            opacity = 180 if column in (0, 3, 6) else 129
+            _stamp_mercy_sticker(background, sticker, (x, y + offset_y), side, (row * 7 + column * 9) % 31 - 15, opacity)
+    return background
+
+
+def _draw_mercy_front(canvas, slots):
+    rng = random.Random()
+    stickers = list(MERCY_FRONT_STICKERS)
+    rng.shuffle(stickers)
+    for index, (left, top, right, bottom) in enumerate(slots):
+        fit = (right - left, bottom - top)
+        if min(fit) < 20:
+            continue
+        center = ((left + right) // 2, (top + bottom) // 2)
+        side = round(min(max(fit), 102) * rng.uniform(.86, 1))
+        _stamp_mercy_sticker(canvas, stickers[index % len(stickers)], center, side,
+                             rng.randint(-12, 12), 245, fit=fit)
+
+
 async def _load_summary_image(url):
     url = str(url or "").strip()
     if not url:
@@ -2309,11 +2526,12 @@ def _hero_icon_url(hero_guid):
     return hero.get("smallIconUrl") or ""
 
 
-def _local_contact_portrait(usage):
-    if not usage:
-        return None
-    hero = HERO_BY_GUID.get(max(usage, key=usage.get), {})
-    for key in ("smallIconUrl", "icon", "ddHeroIcon"):
+HERO_PORTRAIT_FIELDS = ("smallIconUrl", "icon", "ddHeroIcon")
+
+
+def _local_hero_portrait(hero_guid):
+    hero = HERO_BY_GUID.get(hero_guid, {})
+    for key in HERO_PORTRAIT_FIELDS:
         url = hero.get(key)
         if not url:
             continue
@@ -2321,13 +2539,33 @@ def _local_contact_portrait(usage):
         if cached is not None:
             return cached
         digest = hashlib.sha256(url.encode()).hexdigest()
-        for path in (QUERY_TOOL_ASSET_DIR / "heroes" / (digest[:24] + ".png"),
-                     RESOURCE_DIR / "cache_img" / (digest + ".png")):
+        for path in (get_cached_asset_path(url, "heroes"), RESOURCE_DIR / "cache_img" / (digest + ".png")):
+            if path is None:
+                continue
             try:
                 with Image.open(path) as image:
-                    return image.convert("RGBA")
+                    portrait = image.convert("RGBA")
             except OSError:
                 continue
+            _put_summary_image_cache(url, portrait)
+            return portrait
+    return None
+
+
+def _local_contact_portrait(usage):
+    return _local_hero_portrait(max(usage, key=usage.get)) if usage else None
+
+
+async def _load_season_hero_portrait(hero_guid):
+    portrait = _local_hero_portrait(hero_guid)
+    if portrait is not None:
+        return portrait
+    hero = HERO_BY_GUID[hero_guid]
+    for key in HERO_PORTRAIT_FIELDS:
+        if hero.get(key):
+            portrait = await _load_summary_image(hero[key])
+            if portrait is not None:
+                return portrait
     return None
 
 
@@ -3107,7 +3345,7 @@ def _award_record(match, detail, target, period_start):
         if _role_label(player.get("heroGuid")) == role:
             peers.append({"rates": _award_rates(player, seconds)})
     return {"match": match, "hero_guid": hero, "map_guid": match.get("mapGuid") or root.get("mapGuid"),
-            "kda": {key: me.get(key) for key in ("kill", "assist", "death")},
+             "kda": {key: me.get(key) for key in KDA_FIELDS},
             "perk_choices": hero_choices(me, _canonical_hero_guid).get(hero, []),
             "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "peers": peers, "seconds": seconds,
             "result": _int(match.get("matchRet")), "timestamp": _num(match.get("beginTs")),
@@ -3118,25 +3356,31 @@ def _award_record(match, detail, target, period_start):
 _AWARD_SEASON_CACHE = OrderedDict()
 
 
-async def _fetch_award_season_counts(customer_token, records):
-    requests = {( "sport" if _is_comp(r["match"]) else "leisure", _int(r["match"].get("_dashenSeason")) or int(season)) for r in records}
+async def _fetch_award_season_counts(customer_token, requests):
+    live_season = get_live_dashen_season()
+
     async def fetch(mode, season_id):
         key = (str(customer_token), mode, season_id)
         cached = _AWARD_SEASON_CACHE.get(key)
         if cached and cached[0] > time.time():
             return (mode,season_id), cached[1]
         try:
-            payload = await asyncio.wait_for(_limited_call(lambda: dashen_api_client.query_count_info(customer_token, mode, season=None if season_id==int(season) else season_id)), timeout=12)
+            request_season = None if season_id == live_season else season_id
+            payload = await asyncio.wait_for(_limited_call(
+                lambda: dashen_api_client.query_count_info(customer_token, mode, season=request_season)
+            ), timeout=12)
             parsed = parse_count_info(payload)
             # Normalize the same hero aliases used by detail and list endpoints.
             parsed = {queue:{_canonical_hero_guid(h):data for h,data in heroes.items()} for queue,heroes in parsed.items()}
-            if parsed:
-                _AWARD_SEASON_CACHE[key]=(time.time()+300,parsed)
+            used = {_canonical_hero_guid(hero) for hero in count_info_used_heroes(payload)}
+            data = (parsed, used)
+            if parsed or used:
+                _AWARD_SEASON_CACHE[key] = (time.time() + 300, data)
                 while len(_AWARD_SEASON_CACHE)>128:
                     _AWARD_SEASON_CACHE.popitem(last=False)
-            return (mode,season_id), parsed
+            return (mode, season_id), data
         except Exception:
-            return (mode,season_id), {}
+            return (mode, season_id), ({}, set())
     return dict(await asyncio.gather(*(fetch(mode,season_id) for mode,season_id in sorted(requests))))
 
 
@@ -3189,6 +3433,17 @@ def _season_feature_evidence(record, parsed):
 async def _build_match_awards(customer_token, matches, detail_pairs, target, all_matches):
     start = min((_num(m.get("beginTs")) for m in matches), default=0)
     records = [r for m, d in detail_pairs if (r := _award_record(m, d, target, start))]
+    current_season = int(season)
+    season_matches = all_matches if all_matches is not None else matches
+    count_requests = {
+        ("sport" if _is_comp(match) else "leisure", current_season)
+        for match in season_matches
+        if not _is_fight(match) and _int(match.get("_dashenSeason")) in (0, current_season)
+    }
+    count_requests.update(
+        ("sport" if _is_comp(match) else "leisure", _int(match.get("_dashenSeason")) or current_season)
+        for match in (record["match"] for record in records)
+    )
     # Bound upstream work; only previous sessions, deduplicated, from the last 30 days.
     history_matches, seen = [], set()
     eligible = {(r["hero_guid"], r["mode"]) for r in records if r["single_hero"]}
@@ -3204,7 +3459,7 @@ async def _build_match_awards(customer_token, matches, detail_pairs, target, all
             break
     pairs, counts = await asyncio.gather(
         _fetch_details(customer_token, history_matches),
-        _fetch_award_season_counts(customer_token, records),
+        _fetch_award_season_counts(customer_token, count_requests),
         return_exceptions=True,
     )
     if isinstance(pairs, Exception):
@@ -3214,11 +3469,15 @@ async def _build_match_awards(customer_token, matches, detail_pairs, target, all
     history = [r for m, d in pairs if (r := _award_record(m, d, target, start))]
     for record in records:
         mode = "sport" if _is_comp(record["match"]) else "leisure"
-        season_id = _int(record["match"].get("_dashenSeason")) or int(season)
-        parsed = counts.get((mode,season_id), {})
+        season_id = _int(record["match"].get("_dashenSeason")) or current_season
+        parsed, _ = counts.get((mode, season_id), ({}, set()))
         record["season_baseline"] = hero_baseline(parsed,record["match"],record["hero_guid"])
         record["feature_evidence"] = _season_feature_evidence(record,parsed)
-    return select_awards(records, history)
+    awards = select_awards(records, history)
+    awards["season_heroes"] = {
+        hero for (_, season_id), (_, used) in counts.items() if season_id == current_season for hero in used
+    }
+    return awards
 
 
 def _paste_summary_asset(canvas, filename, box, trim=False, on_chip=False):
@@ -3357,6 +3616,35 @@ async def _draw_perk_choices(canvas, draw, entries, x, y, width, counts=False):
                  counts=counts, canvas=canvas, icons=icons)
 
 
+def _draw_award_evidence_bar(draw, x, y, width, label, evidence, color):
+    value, average = evidence["value"], evidence["baseline"]
+    unit = evidence.get("unit", "per10")
+    if unit == "ratio":
+        detail = f"{value:.1%}  ·  平均 {average:.1%}"
+        change = f"{(value - average) * 100:+.1f} 个百分点"
+    else:
+        unit_label = "场" if unit == "per_game" else "10分钟"
+        detail = f"{value:,.1f} / {unit_label}  ·  平均 {average:,.1f}"
+        change = f"{value / average - 1:+.0%}" if average else ""
+    if change:
+        detail += f"  ·  {change}"
+
+    height = 27
+    scale = max(value, average) * 1.15 or 1
+    _draw_bar(draw, x, y, width, height, value / scale, tinted(color, .27), tinted(C.INK, .07))
+    marker = x + max(3, min(width - 3, round(width * average / scale)))
+    tick = with_alpha(C.INK, 188)
+    draw.line((marker, y + 1, marker, y + 6), fill=tick, width=2)
+    draw.line((marker, y + height - 5, marker, y + height - 1), fill=tick, width=2)
+    detail_font = _fit_text_font(draw, detail, width - 138, 14, 11)
+    label_width = max(0, width - _text_size(draw, detail, detail_font)[0] - 36)
+    label_font = _load_font(14, bold=True)
+    center = y + height / 2
+    draw.text((x + 12, center), _truncate_to_width(draw, label, label_font, label_width),
+              font=label_font, fill=C.INK, anchor="lm")
+    draw.text((x + width - 12, center), detail, font=detail_font, fill=C.TEXT, anchor="rm")
+
+
 async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     x,y,right,bottom = box
     color = C.TEAL if breakthrough else C.DRAW
@@ -3404,22 +3692,10 @@ async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     feature_rows = entry.get("feature_evidence",[])[:2]
     await _draw_perk_choices(canvas, draw, PERK_CATALOG.resolve(hero, entry.get("perk_choices") or []),
                             x+284, y+242, right-x-316)
-    evidence_y = y+284
-    for i,ev in enumerate(feature_rows):
-        name=_truncate_to_width(draw,ev["label"],_load_font(15),245)
-        if ev["unit"]=="ratio":
-            value=f'{ev["value"]:.0%} · +{(ev["value"]-ev["baseline"])*100:.1f} 个百分点'
-        else:
-            unit=" / 10分钟" if ev["unit"]=="per10" else " / 场"
-            value=f'{ev["value"]:.1f}{unit} · +{ev["change"]:.0%}'
-        row_y=evidence_y+i*30
-        draw.text((x+32,row_y),name,font=_load_font(15),fill=C.TEAL)
-        draw.text((right-32,row_y),value,font=_load_font(15),fill=C.TEAL,anchor="ra")
-    for i,ev in enumerate(entry["evidence"][:3-len(feature_rows)]):
-        unit=" / 场" if ev.get("unit")=="per_game" else " / 10分钟"
-        row_y=evidence_y+(i+len(feature_rows))*30
-        draw.text((x+32,row_y),AWARD_METRICS[ev["key"]][0],font=_load_font(15),fill=C.TEXT)
-        draw.text((right-32,row_y),f'{ev["value"]:.1f}{unit} · 参照 {ev["baseline"]:.1f}',font=_load_font(15),fill=C.INK,anchor="ra")
+    evidence = [*feature_rows, *entry["evidence"][:3 - len(feature_rows)]]
+    for index, row in enumerate(evidence):
+        label = row.get("label") or AWARD_METRICS[row["key"]][0]
+        _draw_award_evidence_bar(draw, x + 32, y + 281 + index * 33, right - x - 64, label, row, color)
     draw.line((x+32,bottom-54,right-32,bottom-54),fill=C.HAIRLINE,width=1)
     draw.text((x+32,bottom-42),_award_source_text(entry),font=_load_font(13),fill=C.MUTED)
     if feature_rows:
@@ -3741,7 +4017,7 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None):
         draw.text((left+10,top+105),result,font=_load_font(15,bold=True),fill=color)
         counts = record.get("kda", {})
         values = [counts.get(key) if counts.get(key) is not None else match.get(key)
-                  for key in ("kill", "assist", "death")]
+                  for key in KDA_FIELDS]
         if any(value is not None for value in values):
             kda = "/".join(str(_int(value)) if value is not None else "–" for value in values)
             kda_x = left + 14 + _text_size(draw, result, _load_font(15,bold=True))[0]
@@ -3845,6 +4121,99 @@ async def _draw_teammate_spotlight(draw, canvas, box, title, entries, color, is_
         draw.text((x1 + 72, row_y + 23), map_text, font=_load_font(12), fill=C.MUTED)
 
 
+def _draw_champion_crown(draw, x, y, color):
+    draw.polygon(
+        [(x, y + 4), (x + 5, y + 8), (x + 10, y), (x + 15, y + 8), (x + 20, y + 4),
+         (x + 17, y + 14), (x + 3, y + 14)],
+        fill=color,
+    )
+    draw.rounded_rectangle((x + 3, y + 16, x + 17, y + 18), radius=1, fill=color)
+
+
+def _champion_tag_columns(squad):
+    return 2 if len(squad["lineup"]) in (2, 4) else 3
+
+
+async def _draw_champion_strip(canvas, draw, squad, x, y, w, h):
+    color = C.DRAW
+    box = (x, y, x + w - 1, y + h - 1)
+    _draw_rainbow_glow(draw, box, radius=RADIUS_TILE)
+    draw.rounded_rectangle(box, radius=RADIUS_TILE, fill=tinted(color, .08))
+    _draw_rainbow_border(draw, box, radius=RADIUS_TILE, width=3)
+    _draw_champion_crown(draw, x + 12, y + 10, color)
+    draw.text((x + 40, y + 19), "冠军小队", font=_load_font(17, bold=True), fill=color, anchor="lm")
+    draw.text((x + w - 14, y + 19), f'{squad["game_count"]} 场',
+              font=_load_font(15, bold=True), fill=color, anchor="rm")
+
+    columns = _champion_tag_columns(squad)
+    gap = 8
+    tag_w = (w - 24 - gap * (columns - 1)) // columns
+    for index, player in enumerate(squad["lineup"]):
+        row, column = divmod(index, columns)
+        left, top = x + 12 + column * (tag_w + gap), y + 35 + row * 46
+        draw.rounded_rectangle((left, top, left + tag_w - 1, top + 38), radius=RADIUS_CHIP,
+                               fill=C.SURFACE_RAISED, outline=with_alpha(color, 115), width=1)
+        draw.polygon([(left + 2, top + 8), (left + 5, top + 5), (left + 5, top + 33),
+                      (left + 2, top + 30)], fill=color)
+        avatar = await _load_summary_image(player["avatar"])
+        if avatar is not None:
+            canvas.paste(_cover_fit(avatar, (28, 28)), (left + 10, top + 5), _rounded_mask((28, 28), 5))
+        else:
+            await _paste_summary_hero(canvas, draw, player["hero"], (left + 10, top + 5, 28, 28))
+        name_width = tag_w - 58
+        name_font = _fit_text_font(draw, player["name"], name_width, 16, 12, bold=True)
+        name = _truncate_to_width(draw, player["name"], name_font, name_width)
+        draw.text((left + 46, top + 19), name, font=name_font, fill=C.INK, anchor="lm")
+
+
+async def _draw_champion_match(canvas, draw, box, squad):
+    x, y, right, bottom = box
+    _card(draw, box, "冠军小队")
+    _draw_champion_crown(draw, x + 147, y + 21, C.DRAW)
+    banner = (x + 16, y + 58, right - 16, y + 196)
+    if not await _paste_remote_cover(canvas, banner, _map_icon_url(squad["map_guid"]),
+                                     radius=RADIUS_TILE, tint=None, scrim=C.AWARD_SCRIM):
+        draw.rounded_rectangle(banner, radius=RADIUS_TILE, fill=C.SURFACE_RAISED)
+
+    for index, player in enumerate(squad["lineup"]):
+        left = x + 32 + index * 57
+        await _paste_summary_hero(canvas, draw, player["hero"], (left, y + 75, 48, 48))
+        draw.rounded_rectangle((left - 1, y + 74, left + 48, y + 123), radius=9,
+                               outline=with_alpha(C.DRAW, 190), width=1)
+    _draw_mode_badge(draw, right - 112, y + 73, squad["match"], canvas=canvas)
+    draw_map_mode_icon(canvas, squad["map_guid"], x + 32, y + 144, 21)
+    map_font = _load_font(20, bold=True)
+    map_name = _truncate_to_width(draw, _map_name(squad["map_guid"]), map_font, right - x - 266)
+    draw.text((x + 60, y + 154), map_name, font=map_font, fill=C.INK, anchor="lm")
+    date_text = f'{datetime.datetime.fromtimestamp(squad["timestamp"] / 1000):%m-%d %H:%M} · ' if squad["timestamp"] else ""
+    result, result_color = _result_color(1)
+    draw.text((right - 32, y + 155), f'{date_text}{_fmt_time(squad["seconds"])} · {result}',
+              font=_load_font(15, bold=True), fill=result_color, anchor="rm")
+
+    grid_y, gap = y + 212, 10
+    tile_w = (right - x - 48 - gap) // 2
+    rows = ceil(len(squad["team"]) / 2)
+    tile_h = min(94, (bottom - grid_y - 20 - gap * (rows - 1)) // rows)
+    for index, player in enumerate(squad["team"]):
+        row, column = divmod(index, 2)
+        left, top = x + 24 + column * (tile_w + gap), grid_y + row * (tile_h + gap)
+        color = C.DRAW if player["member"] else C.MUTED
+        draw.rounded_rectangle((left, top, left + tile_w, top + tile_h), radius=RADIUS_TILE,
+                               fill=C.SURFACE_SUNKEN, outline=with_alpha(color, 115), width=1)
+        center = top + tile_h // 2
+        await _paste_summary_hero(canvas, draw, player["hero"], (left + 10, center - 20, 40, 40))
+        name_width = tile_w - 130
+        font = _fit_text_font(draw, player["name"], name_width, 16, 12, bold=True)
+        name = _truncate_to_width(draw, player["name"], font, name_width)
+        draw.text((left + 60, center - 9), name, font=font, fill=C.INK, anchor="lm")
+        kills, assists, deaths = player["kda"]
+        counts = " / ".join("—" if value is None else f"{value:g}" for value in player["kda"])
+        ratio = f"{(kills + assists) / max(1, deaths):.2f}" if None not in player["kda"] else "—"
+        draw.text((left + 60, center + 12), counts, font=_load_font(13), fill=C.MUTED, anchor="lm")
+        draw.text((left + tile_w - 12, center - 8), ratio, font=_load_font(22, bold=True), fill=color, anchor="rm")
+        draw.text((left + tile_w - 12, center + 12), "KDA", font=_load_font(11), fill=C.MUTED, anchor="rm")
+
+
 def _draw_party_summary(draw, stats, x, y, w):
     party_names = {1: "单排", 2: "双排", 3: "三排", 4: "四排", 5: "五排"}
     draw.text((x, y), "队伍人数", font=_load_font(14, bold=True), fill=C.ACCENT)
@@ -3938,6 +4307,19 @@ async def _render_period_image(
         "今日测试": "今日总结",
         "本周测试": "本周总结",
     }.get(title_text, title_text)
+    period_keys = {_award_key({"match": match}) for match in matches}
+    period_players = [
+        (match, key, _resolve_me_player_detail(detail, resolved_target))
+        for match, detail in detail_pairs
+        if (key := _award_key({"match": match})) in period_keys
+    ]
+    mercy_theme = _mercy_only_period(visual_title_text, period_keys, period_players)
+    if mercy_theme:
+        enable_mercy_theme()
+    champion = _build_champion_squad(matches, detail_pairs, resolved_target) if visual_title_text == "今日总结" else None
+    champion_height = 0
+    if champion:
+        champion_height = 36 + 46 * ceil(len(champion["lineup"]) / _champion_tag_columns(champion))
     period_scope_text = visual_title_text[:2]
     period_text = _period_range_text(matches)
     kda = (stats["total_kill"] + stats["total_assist"]) / max(stats["total_death"], 1)
@@ -3958,13 +4340,9 @@ async def _render_period_image(
 
     hero_rows_all = stats["heroes"].most_common()
     hero_top_rows = hero_rows_all[:5]
-    period_keys = {_award_key({"match": match}) for match in matches}
-    perk_observations = [
-        (_award_key({"match": match}), _resolve_me_player_detail(detail, resolved_target))
-        for match, detail in detail_pairs
-        if not _is_fight(match) and _award_key({"match": match}) in period_keys
-    ]
-    period_perks = period_choices(perk_observations, _canonical_hero_guid)
+    period_perks = period_choices(
+        ((key, player) for match, key, player in period_players if not _is_fight(match)), _canonical_hero_guid
+    )
     other_heroes = hero_rows_all[5:]
     other_hero_rows = (len(other_heroes) + 2) // 3 if other_heroes else 0
     hero_other_height = 34 + other_hero_rows * 58 if other_heroes else 0
@@ -4047,6 +4425,7 @@ async def _render_period_image(
     team_body_h = (
         28
         + (len(contact_rows) * contact_base if contact_rows else 40)
+        + (champion_height + 12 if champion else 0)
         + (party_summary_height + 16 if party_summary_height else 0)
         + (teammate_spotlight_height + 16 if teammate_spotlight_height else 0)
         + (teammate_awards_height + 16 if teammate_awards_height else 0)
@@ -4101,11 +4480,25 @@ async def _render_period_image(
     timeline_h = 206 + timeline_rows * (TIMELINE_TILE_H + TIMELINE_GAP + TIMELINE_RIBBON_H)
     quick_dist_y1 = timeline_y1 + timeline_h + section_gap
     awards = match_awards or {}
-    quick_dist_h = 440 if awards.get("best") or awards.get("breakthrough") else 160
+    quick_dist_h = 440 if champion or awards.get("best") or awards.get("breakthrough") else 160
     bottom_y1 = quick_dist_y1 + quick_dist_h + section_gap
     weather_source_matches = all_matches if all_matches is not None else matches
-    season_data = build_season_data(weather_source_matches, matches, gameplay_mode,
-                                    rank_info_score_to_strength, _canonical_hero_guid)
+    season_keys = {_award_key({"match": match}) for match in weather_source_matches}
+    season_heroes = set(awards.get("season_heroes") or ())
+    season_heroes.update(
+        hero.get("heroGuid") or hero.get("heroId")
+        for _, key, player in period_players
+        if key in season_keys and player
+        for hero in player.get("heroList") or []
+        if isinstance(hero, dict) and _baseline_number(hero.get("userTimeSec")) != 0
+    )
+    season_data = build_season_data(
+        weather_source_matches, matches, gameplay_mode, rank_info_score_to_strength, _canonical_hero_guid,
+        hero_catalog=HERO_BY_GUID, used_heroes=season_heroes,
+    )
+    season_inner_w = page_right - page_left - 2 * card_pad
+    season_roster = season_hero_columns(HERO_BY_GUID, _role_label, season_inner_w)
+    season_roster_height = season_hero_height(season_roster)
     season_map_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["maps"])}
     season_hero_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["heroes"])}
     rank_y1 = bottom_y1
@@ -4122,7 +4515,8 @@ async def _render_period_image(
     weather_panel_h = max(daily_chart_h + 18 + activity_height, 56 + weather_total_weeks * 42)
     bottom_h = card_head + weather_panel_h + 22
     season_panel_y = bottom_y1 + bottom_h + section_gap
-    season_panel_h = card_head + season_panel_height() + 18
+    season_roster_y = season_panel_y + card_head + season_panel_height() + 12
+    season_panel_h = card_head + season_panel_height() + 18 + (12 + season_roster_height if season_roster_height else 0)
     footer_y = season_panel_y + season_panel_h + 14
 
     height = footer_y + 34
@@ -4149,18 +4543,25 @@ async def _render_period_image(
         prefetch_urls.append(_hero_icon_url(entry.get("heroGuid")))
     for record in (match_awards or {}).get("records", []):
         prefetch_urls.extend(_hero_icon_url(hero) for hero in record.get("heroes", []))
+    if champion:
+        prefetch_urls.append(_map_icon_url(champion["map_guid"]))
+        prefetch_urls.extend(player["avatar"] for player in champion["lineup"])
+        prefetch_urls.extend(_hero_icon_url(player["hero"]) for player in champion["team"])
     prefetch_urls.extend(_hero_icon_url(hero) for _, hero in OMNIC_BOT_TIERS)
     perk_entries = []
     for hero, _ in hero_top_rows:
         perk_entries.extend(PERK_CATALOG.resolve(hero, period_perks.get(_canonical_hero_guid(hero), {}).get("choices", []))[:4])
-    for entry in (awards.get("best"), awards.get("breakthrough")):
+    for entry in (awards.get("best"), None if champion else awards.get("breakthrough")):
         if entry:
             perk_entries.extend(PERK_CATALOG.resolve(entry["hero_guid"], entry.get("perk_choices") or [])[:4])
     await _prefetch_perk_icons(perk_entries)
+    roster_ids = [hero for _, rows in season_roster for row in rows for hero, _ in row]
+    roster_images = await asyncio.gather(*(_load_season_hero_portrait(hero) for hero in roster_ids))
+    season_portraits = dict(zip(roster_ids, roster_images))
     await _prefetch_summary_images(prefetch_urls)
     _render_step("ASSET_PREFETCH_DONE", extra=f"url_candidates={len(prefetch_urls)}")
 
-    canvas = await _make_period_background((width, height), matches)
+    canvas = _make_mercy_background((width, height)) if mercy_theme else await _make_period_background((width, height), matches)
     draw = _summary_draw(canvas)
     _render_step("BACKGROUND_DONE")
 
@@ -4168,6 +4569,9 @@ async def _render_period_image(
     banner_map = map_rows[0][0] if map_rows else None
     if not await _paste_remote_cover(canvas, header_box, _map_icon_url(banner_map), radius=RADIUS_CARD, tint=None, scrim=C.BANNER_SCRIM):
         draw.rounded_rectangle((page_left, header_top, page_right - 1, header_bottom - 1), radius=RADIUS_CARD, fill=C.SURFACE)
+    if mercy_theme:
+        _stamp_mercy_sticker(canvas, "pink-mercy", (728, header_bottom - 102), 158, -8, 165)
+        _stamp_mercy_sticker(canvas, "rose-gold-heart", (642, header_bottom - 58), 49, 14, 126)
     draw.rounded_rectangle((page_left, header_top, page_right - 1, header_bottom - 1), radius=RADIUS_CARD, outline=C.STROKE, width=1)
 
     avatar = await _load_summary_image(resolved_target.get("icon_url"))
@@ -4490,6 +4894,9 @@ async def _render_period_image(
         draw.text((right_inner + 8, team_table_y + 4), "这段时间像个孤狼。", font=_load_font(16), fill=C.MUTED)
 
     current_team_y = team_table_y + (len(contact_rows) * contact_pitch if contact_rows else 40) + 2
+    if champion:
+        await _draw_champion_strip(canvas, draw, champion, right_inner, current_team_y + 4, inner_w, champion_height)
+        current_team_y += champion_height + 12
     if party_summary_height:
         _draw_party_summary(draw, stats, right_inner, current_team_y + 6, inner_w)
         current_team_y += party_summary_height + 16
@@ -4529,7 +4936,11 @@ async def _render_period_image(
 
     await _draw_match_timeline(canvas, draw, (page_left, timeline_y1, page_right - 1, timeline_y1 + timeline_h - 1), sorted_matches, streak_text, match_awards)
     await _draw_award_card(canvas, draw, (page_left, quick_dist_y1, page_left + column_w - 1, quick_dist_y1 + quick_dist_h - 1), f"{period_scope_text}最佳表现", awards.get("best"))
-    await _draw_award_card(canvas, draw, (right_x, quick_dist_y1, page_right - 1, quick_dist_y1 + quick_dist_h - 1), f"{period_scope_text}最大突破", awards.get("breakthrough"), breakthrough=True)
+    right_award_box = (right_x, quick_dist_y1, page_right - 1, quick_dist_y1 + quick_dist_h - 1)
+    if champion:
+        await _draw_champion_match(canvas, draw, right_award_box, champion)
+    else:
+        await _draw_award_card(canvas, draw, right_award_box, f"{period_scope_text}最大突破", awards.get("breakthrough"), breakthrough=True)
     _render_step("MATCH_AWARDS_DONE")
 
     _card(draw, (page_left, highlight_y1, page_left + column_w - 1, highlight_y1 + highlight_card_h - 1), "高光数据")
@@ -4597,6 +5008,11 @@ async def _render_period_image(
     draw_season_panel(canvas, draw, season_data, (page_left + card_pad, season_panel_y + card_head,
                       page_right - card_pad, season_panel_y + card_head + season_panel_height()),
                       _load_font, C, _map_name, _truncate_to_width)
+    if season_roster_height:
+        draw_season_heroes(
+            canvas, draw, season_roster, season_portraits, season_data["played_heroes"],
+            page_left + card_pad, season_roster_y, season_inner_w, _load_font, C,
+        )
     _card(draw, (page_left, bottom_y1, page_right - 1, bottom_y1 + bottom_h - 1), "胜率晴雨表")
     calendar_w = 620
     charts_x = page_left + card_pad + calendar_w + 36
@@ -4615,6 +5031,23 @@ async def _render_period_image(
 
     footer = f"生成时间 {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}"
     draw.text((page_right, footer_y), footer, font=_load_font(13), fill=C.FAINT, anchor="ra")
+    if mercy_theme:
+        front_slots = [
+            (avatar_x + 8, avatar_y + avatar_size + 12, avatar_x + avatar_size - 4, header_bottom - 10),
+            (left_end - 94, top_y1 + 8, left_end - 4, top_y1 + card_head - 6),
+            (right_end - 94, team_y1 + 8, right_end - 4, team_y1 + card_head - 6),
+        ]
+        used_slots = len(sorted_matches) % TIMELINE_COLUMNS
+        if used_slots:
+            last_row_y = timeline_y1 + 64 + (timeline_rows - 1) * (TIMELINE_TILE_H + TIMELINE_GAP + TIMELINE_RIBBON_H)
+            for column in sorted({used_slots, TIMELINE_COLUMNS - 1}):
+                slot_x = page_left + 24 + column * (TIMELINE_TILE_W + TIMELINE_GAP)
+                front_slots.append((slot_x + 18, last_row_y + 16, slot_x + TIMELINE_TILE_W - 18,
+                                    last_row_y + TIMELINE_TILE_H - 16))
+        for index, y in enumerate(range(top_y1 + 62, footer_y - 30, 490)):
+            left, right = (4, page_left - 5) if index % 2 == 0 else (page_right + 5, width - 4)
+            front_slots.append((left, y, right, y + 54))
+        _draw_mercy_front(canvas, front_slots)
     result_image = canvas.convert("RGB")
     _render_step("CONVERT_DONE")
     return result_image

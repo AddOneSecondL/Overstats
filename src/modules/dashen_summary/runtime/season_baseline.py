@@ -10,6 +10,11 @@ CORE_GUIDS = {
 ALIASES = {"aveFinalHit":"finalHit", "aveFinalBlows":"finalHit", "finalBlows":"finalHit",
            "aveHeroDamage":"heroDamage", "damage":"heroDamage", "aveDeath":"death",
            "aveCure":"cure", "healing":"cure", "aveResistDamage":"resistDamage", "aveAssist":"assist"}
+HERO_SUMMARY_KEYS = (
+    ("presets", "presetsHeroUseSummaryList"),
+    ("open", "openHeroUseSummaryList"),
+    ("v6", "v6HeroUseSummaryList"),
+)
 
 
 def number(value):
@@ -41,14 +46,28 @@ def stat_values(raw):
     return result
 
 
-def parse_count_info(payload):
+def _count_info_data(payload):
     if not isinstance(payload, dict) or payload.get("code", 0) != 0:
         return {}
     data = payload.get("data", payload)
-    if not isinstance(data, dict):
-        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def count_info_used_heroes(payload):
+    data = _count_info_data(payload)
+    return {
+        str(item["heroGuid"])
+        for _, key in HERO_SUMMARY_KEYS
+        for item in (data.get(key) or [])
+        if isinstance(item, dict) and item.get("heroGuid")
+        and any((number(item.get(field)) or 0) > 0 for field in ("matchSum", "gameTime"))
+    }
+
+
+def parse_count_info(payload):
+    data = _count_info_data(payload)
     result = {}
-    for queue, key in (("presets", "presetsHeroUseSummaryList"), ("open", "openHeroUseSummaryList"), ("v6", "v6HeroUseSummaryList")):
+    for queue, key in HERO_SUMMARY_KEYS:
         heroes = {}
         for item in data.get(key, []) or []:
             if not isinstance(item, dict):
