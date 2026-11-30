@@ -839,7 +839,7 @@ async def _fetch_season_match_lists(customer_token):
     return deduped
 
 
-async def _fetch_details(customer_token, matches):
+async def _fetch_details(customer_token, matches, *, allow_unavailable=False):
     async def fetch_one(match):
         match_id = match.get("matchId")
         if not match_id:
@@ -870,7 +870,14 @@ async def _fetch_details(customer_token, matches):
             return match, data
         return match, None
 
-    return await asyncio.gather(*(fetch_one(match) for match in matches))
+    async def fetch_available(match):
+        try:
+            return await fetch_one(match)
+        except Exception:
+            return match, None
+
+    fetch = fetch_available if allow_unavailable else fetch_one
+    return await asyncio.gather(*(fetch(match) for match in matches))
 
 
 def _find_me(detail, resolved_target):
@@ -1874,7 +1881,7 @@ def _draw_small_metric(draw, x, y, label, value, color=None):
     draw.text((x, y + 30), label, font=_load_font(15), fill=C.MUTED)
 
 
-def _draw_winrate_ring(draw, cx, cy, radius, ratio, color, label):
+def _draw_winrate_ring(draw, cx, cy, radius, ratio, color, label, *, caption="胜率"):
     box = (cx - radius, cy - radius, cx + radius, cy + radius)
     draw.arc(box, 0, 360, fill=with_alpha(color, 46), width=9)
     if ratio >= 1:
@@ -1883,7 +1890,7 @@ def _draw_winrate_ring(draw, cx, cy, radius, ratio, color, label):
         draw.arc(box, -90, -90 + 360 * ratio, fill=color, width=9)
     value_font = _fit_text_font(draw, label, radius * 2 - 30, 26, 16, bold=True)
     draw.text((cx, cy - 2), label, font=value_font, fill=C.INK, anchor="mm")
-    draw.text((cx, cy + 24), "胜率", font=_load_font(13), fill=C.MUTED, anchor="mm")
+    draw.text((cx, cy + 24), caption, font=_load_font(13), fill=C.MUTED, anchor="mm")
 
 
 def _summary_draw(canvas, mode="RGBA"):

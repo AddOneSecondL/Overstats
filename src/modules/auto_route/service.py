@@ -25,7 +25,7 @@ PROFILE_QUICK_FLAGS = {"快速", "quick", "overview"}
 AUTO_ROUTE_SUPPORTED_COMMANDS = (
     "玩家资料 Player#12345",
     "竞技资料 Player#12345",
-    "近期对局 Player#12345",
+    "近期对局 重装 Player#12345",
     "近期对局 Player#12345 第3场 详细 AI锐评",
     "同玩查询 PlayerA#12345 PlayerB#67890",
     "今日总结 Player#12345",
@@ -48,7 +48,7 @@ AUTO_ROUTE_SUPPORTED_COMMANDS = AUTO_ROUTE_SUPPORTED_COMMANDS + (
     "OW英雄 猎空",
     "OW英雄 猎空 闪现最多几层",
 )
-AUTO_ROUTE_SUPPORTED_COMMANDS = AUTO_ROUTE_SUPPORTED_COMMANDS + ("英雄云图 Player#12345", "快速英雄云图 Player#12345")
+AUTO_ROUTE_SUPPORTED_COMMANDS += ("英雄云图 Player#12345", "快速英雄云图 Player#12345", "地图云图 Player#12345")
 AUTO_ROUTE_SUPPORTED_COMMANDS += ("英雄对比 PlayerA#12345 PlayerB#67890 [英雄]",)
 AUTO_ROUTE_SUPPORTED_COMMANDS += ("生涯对比 PlayerA#12345 PlayerB#67890 [英雄]",)
 AUTO_ROUTE_GAME_MODE_ALIASES = {
@@ -122,6 +122,7 @@ Rules:
 10. If the user asks for one player tool but the target is missing, still choose the best tool instead of chatting.
 11. For dashen_profile, a trailing `*` on the user's command means competitive mode.
 12. Use career_compare for 生涯对比 (mini-program lifetime data); use hero_compare for 大神对比 or 英雄对比. Never request or put authentication tokens in tool arguments.
+13. For dashen_match, use role for the queried player's 重装, 输出 or 支援 matches.
 """.strip()
 
 
@@ -300,6 +301,7 @@ class AutoRouteModule:
         self._selection_builders: Dict[str, Callable[[Dict[str, Any]], AutoRouteSelection]] = {
             "dashen_profile": self._build_dashen_profile_selection,
             "hero_treemap": self._build_hero_treemap_selection,
+            "map_treemap": self._build_map_treemap_selection,
             "hero_compare": self._build_hero_compare_selection,
             "career_compare": self._build_career_compare_selection,
             "dashen_match": self._build_dashen_match_selection,
@@ -361,6 +363,18 @@ class AutoRouteModule:
             {
                 "type": "function",
                 "function": {
+                    "name": "map_treemap",
+                    "description": "地图云图，展示一位玩家本赛季的地图选取率、快速/竞技胜率、地图模式和各地图使用过的英雄。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"target": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            {
+                "type": "function",
+                "function": {
                     "name": "dashen_match",
                     "description": "Query recent matches or one match detail with optional filters and sorting.",
                     "parameters": {
@@ -369,6 +383,7 @@ class AutoRouteModule:
                             "target": {"type": "string"},
                             "mode": {"type": "string", "description": "比赛模式，如快速、竞技、角斗领域"},
                             "map_mode": {"type": "string", "description": "地图玩法，如推车、占点、闪点"},
+                            "role": {"type": "string", "enum": ["重装", "输出", "支援"]},
                             "map": {"type": "string", "description": "地图名称"},
                             "hero": {"type": "string", "description": "英雄名称或别名"},
                             "sort": {"type": "string", "enum": ["击杀", "助攻", "死亡", "伤害", "治疗", "阻挡", "KDA"]},
@@ -665,6 +680,15 @@ class AutoRouteModule:
             endpoint="/api/v2/dashen-hero-treemap/image",
             endpoint_mode="image",
             payload=payload,
+        )
+
+    def _build_map_treemap_selection(self, arguments: Dict[str, Any]) -> AutoRouteSelection:
+        return AutoRouteSelection(
+            tool_name="map_treemap",
+            module_name="dashen_map_treemap",
+            endpoint="/api/v2/dashen-map-treemap/image",
+            endpoint_mode="image",
+            payload=_require_target_payload(arguments.get("target")),
         )
 
     def _build_dashen_match_selection(self, arguments: Dict[str, Any]) -> AutoRouteSelection:

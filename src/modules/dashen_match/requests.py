@@ -19,13 +19,14 @@ from ..query_tool import read_query_tool
 from ..errors import ModuleError
 from ..map_modes import MODE_ICONS
 from ...constants.chara import iter_hero_alias_pairs
+from ...constants.rank_queues import ROLE_LABELS, normalize_rank_role
 
 
 DASHEN_SEASON_ROLLOVER_AT = get_dashen_season_rollover_at()
 DASHEN_SEASON_AFTER_ROLLOVER = get_dashen_current_season()
 DASHEN_SEASON_BEFORE_ROLLOVER = max(DASHEN_SEASON_AFTER_ROLLOVER - 1, 1)
 DEFAULT_FIGHT_MODES = ("QuickFight", "LeisureFight", "SportFight")
-MATCH_FILTER_KEYS = ("map", "hero", "search", "mode", "map_mode", "sort")
+MATCH_FILTER_KEYS = ("map", "hero", "search", "mode", "map_mode", "role", "sort")
 MATCH_MODES = {
     "快速": ("leisure",),
     "竞技": ("sport",),
@@ -49,6 +50,7 @@ MATCH_SORT_KEYS = {
     "击杀": "kill", "助攻": "assist", "死亡": "death", "伤害": "heroDamage",
     "治疗": "cure", "阻挡": "resistDamage", "KDA": "kda",
 }
+MATCH_ROLE_ALIASES = {**{label: role for role, label in ROLE_LABELS.items()}, "坦克": "tank", "damage": "dps"}
 
 
 @dataclass(frozen=True)
@@ -188,6 +190,11 @@ def _match_sort_key(match: Dict[str, Any], key: str) -> float:
     return number if key == "death" else -number
 
 
+def _normalize_match_role(value):
+    text = str(value or "").strip().casefold()
+    return MATCH_ROLE_ALIASES.get(text) or normalize_rank_role(text)
+
+
 def resolve_match_filters(filters):
     result = dict(filters or {})
     mode = str(result.pop("mode", "") or "").strip().casefold()
@@ -204,8 +211,12 @@ def resolve_match_filters(filters):
             raise ModuleError(error="invalid_match_filter", message=f"未识别的排序指标：{sort}", status_code=400)
         result["_sort"] = sort_keys[sort]
 
+    role_term = str(result.pop("role", "") or "").strip()
+    role = _normalize_match_role(role_term)
+    if role_term and role not in ROLE_LABELS:
+        raise ModuleError(error="invalid_match_filter", message=f"未识别的职责：{role_term}。可选重装、输出、支援。", status_code=400)
     terms = {key: str(result.pop(key, "") or "").strip() for key in ("hero", "map", "map_mode", "search")}
-    if not any(terms.values()):
+    if not role and not any(terms.values()):
         return result
     config = read_query_tool(default={})
     aliases = {_filter_text(a): name for a, name in iter_hero_alias_pairs()}
@@ -283,14 +294,42 @@ def resolve_match_filters(filters):
 
     for word in re.findall(r'"[^"]+"|\S+', terms["search"]):
         value = word.strip('"')
+        search_role = _normalize_match_role(value)
+        if search_role in ROLE_LABELS:
+            if role and role != search_role:
+                raise ModuleError(error="invalid_match_filter", message="职责筛选只能选择重装、输出、支援中的一种。", status_code=400)
+            role = search_role
+            continue
         for kind, ids in match_word(value):
             key = f"_{kind}_ids"
             result[key] = result[key] & ids if key in result else ids
+    if role:
+        hero_ids = {
+            hero_id
+            for row in config.get("heroList", [])
+            if role in (_normalize_match_role(row.get("roleType")), _normalize_match_role(row.get("roleGuid")))
+            for hero_id in row_ids(row, "hero")
+        }
+        result["_role"] = role, hero_ids
     return result
 
 
 def _matches_filters(match: Dict[str, Any], filters: Dict[str, Any]) -> bool:
     for key, expected in (filters or {}).items():
+        if key == "_role":
+            role, hero_ids = expected
+            reported = next(
+                (normalized for field in ("roleType", "roleGuid")
+                 if (normalized := _normalize_match_role(match.get(field))) in ROLE_LABELS),
+                None,
+            )
+            # Open queues and older rows may only identify the player's primary hero.
+            if reported is not None:
+                if reported != role:
+                    return False
+            elif not hero_ids.intersection(_resource_id(match[field]) for field in ("heroGuid", "heroId") if match.get(field)):
+                return False
+            continue
         if key in {"_hero_ids", "_map_ids", "_map_mode_ids"}:
             if key != "_hero_ids":
                 values = [match.get("mapGuid"), match.get("mapId")]
@@ -334,7 +373,7 @@ class DashenMatchRequests:
         filters = resolve_match_filters(query.filters)
         sort_key = filters.pop("_sort", "")
         game_modes = filters.pop("_game_modes", ())
-        if sort_key or game_modes or any(key in filters for key in ("_map_ids", "_hero_ids", "_map_mode_ids", "gameMode")):
+        if sort_key or game_modes or any(key in filters for key in ("_map_ids", "_hero_ids", "_map_mode_ids", "_role", "gameMode")):
             allowed = get_recent_dashen_seasons(include_previous=query.include_previous_season)
             seasons = [season for season in allowed if not query.seasons or season in query.seasons]
             return await self._search_matches(query, seasons, max(1, min(20, int(query.target_count))), filters, game_modes, sort_key)

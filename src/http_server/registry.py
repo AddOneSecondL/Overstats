@@ -118,6 +118,9 @@ def _select_field(
 DASHEN_MATCH_FILTER_FIELDS = (
     HTTPUIFieldSpec("map", "地图", "map", placeholder="可选，如国王大道、尼泊尔"),
     HTTPUIFieldSpec("hero", "英雄", "hero", placeholder="可选，支持英雄别名"),
+    _select_field("role", "职责", "role", default="", options=tuple(
+        HTTPUIFieldOption(value, value or "全部") for value in ("", "重装", "输出", "支援")
+    )),
     _select_field("mode", "比赛模式", "mode", default="", options=tuple(
         HTTPUIFieldOption(value, value or "全部")
         for value in ("", "快速", "竞技", "角斗领域", "角斗快速", "角斗竞技")
@@ -214,9 +217,16 @@ HTTP_UI_MODULE_SPECS: Tuple[HTTPUIModuleSpec, ...] = (
         ),
     ),
     HTTPUIModuleSpec(
+        id="dashen-map-treemap",
+        title="地图云图",
+        description="查看本赛季地图选取率、胜率、快速与竞技表现，以及各地图用过的英雄。",
+        json_endpoint="/api/v2/dashen-map-treemap",
+        image_endpoint="/api/v2/dashen-map-treemap/image",
+    ),
+    HTTPUIModuleSpec(
         id="dashen-match",
         title="近期对局",
-        description="可组合筛选比赛模式、地图玩法、地图和英雄，筛选结果最多 20 场。",
+        description="可组合筛选职责、比赛模式、地图玩法、地图和英雄，筛选结果最多 20 场。",
         json_endpoint="/api/v2/dashen-match",
         image_endpoint="/api/v2/dashen-match/image",
         fields=(

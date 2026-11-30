@@ -477,6 +477,14 @@ class OverstatsCoreService:
     async def handle_dashen_hero_compare_image(self, payload):
         return await self.handle_dashen_hero_compare(payload,render=True)
 
+    async def handle_dashen_map_treemap(self, payload, *, render=False):
+        from .modules.dashen_map_treemap.service import query_map_treemap
+
+        return await self.dashen_request_queue.run(
+            "map_treemap_image" if render else "map_treemap",
+            lambda: query_map_treemap(payload, render=render),
+        )
+
     async def handle_dashen_hero_treemap(self, payload: Dict[str, object]) -> Dict[str, object]:
         return await self.dashen_request_queue.run(
             "hero_treemap",
@@ -779,6 +787,7 @@ class OverstatsCoreService:
             "/api/v2/career-compare/image": lambda: self.handle_career_compare(
                 {**selection.payload, "xcxtoken": payload.get("xcxtoken") or payload.get("xcxToken") or ""}, render=True),
             "/api/v2/dashen-hero-treemap/image": lambda: self.handle_dashen_hero_treemap_image(selection.payload),
+            "/api/v2/dashen-map-treemap/image": lambda: self.handle_dashen_map_treemap(selection.payload, render=True),
             "/api/v2/ow-hero-perk/image": lambda: self.handle_ow_hero_perk_image(selection.payload),
             "/api/v2/ow_hero_wiki/image": lambda: self.handle_ow_hero_wiki_image(selection.payload),
             "/api/v2/ow-hero-pick-rate/image": lambda: self.handle_ow_hero_pick_rate_image(selection.payload),
@@ -2179,6 +2188,10 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
             if path == "/api/v2/dashen-hero-compare":
                 self._handle_dashen_hero_compare_post()
                 return
+            if path in {"/api/v2/dashen-map-treemap", "/api/v2/dashen-map-treemap/image"}:
+                self._handle_dashen_map_treemap_post(render=path.endswith("/image"))
+                return
+
             if path == "/api/v2/dashen-hero-treemap/image":
                 self._handle_dashen_hero_treemap_image_post()
                 return
@@ -3809,6 +3822,29 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 return
 
             self._send_binary(HTTPStatus.OK, image_body, "image/png")
+
+        def _handle_dashen_map_treemap_post(self, *, render: bool) -> None:
+            try:
+                payload = self._read_json_body()
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json", "message": str(exc)})
+                return
+            try:
+                result = async_runner.run(service.handle_dashen_map_treemap(payload, render=render))
+            except ModuleError as exc:
+                self._send_json(HTTPStatus(exc.status_code), {
+                    "ok": False, "error": exc.error, "message": exc.message, "hint": exc.hint, "details": exc.details,
+                })
+                return
+            except Exception:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {
+                    "ok": False, "error": "map_treemap_failed", "message": "地图云图生成失败，请稍后重试。",
+                })
+                return
+            if render:
+                self._send_binary(HTTPStatus.OK, result, "image/png")
+            else:
+                self._send_json(HTTPStatus.OK, result)
 
         def _handle_dashen_hero_treemap_post(self) -> None:
             try:

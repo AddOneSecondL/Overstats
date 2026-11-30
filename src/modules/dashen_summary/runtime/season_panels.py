@@ -334,6 +334,24 @@ def season_hero_height(columns):
     return HERO_ROSTER_TOP + (HERO_ROSTER_TILE + HERO_ROSTER_GAP) * rows - HERO_ROSTER_GAP if rows else 0
 
 
+def draw_season_hero_tile(canvas, draw, x, y, size, name, image, font, colors, *, active=True, border=None):
+    box = (x, y, x + size - 1, y + size - 1)
+    if border is None:
+        border = colors.ROSTER_PLAYED if active else (138, 138, 138)
+    draw.rounded_rectangle(box, radius=RADIUS_CHIP, fill=colors.SURFACE_RAISED)
+    if image is None:
+        draw.text((x + size / 2, y + size / 2), name[:1],
+                  font=font(13, bold=True), fill=colors.MUTED, anchor="mm")
+    else:
+        portrait = ImageOps.fit(image.convert("RGBA"), (size, size), Image.Resampling.LANCZOS)
+        alpha = portrait.getchannel("A")
+        if not active:
+            gray = ImageOps.grayscale(portrait)
+            portrait = Image.merge("RGBA", (gray, gray, gray, alpha))
+        canvas.paste(portrait, (x, y), ImageChops.multiply(alpha, smooth_mask(size, size, RADIUS_CHIP)))
+    draw.rounded_rectangle(box, radius=RADIUS_CHIP, outline=border, width=2 if active else 1)
+
+
 def draw_season_heroes(canvas, draw, columns, portraits, played, x, y, width, font, colors):
     size = HERO_ROSTER_TILE
     pitch = size + HERO_ROSTER_GAP
@@ -350,22 +368,9 @@ def draw_season_heroes(canvas, draw, columns, portraits, played, x, y, width, fo
             for index, (hero, name) in enumerate(heroes):
                 left = column_x + index * pitch
                 top = y + HERO_ROSTER_TOP + row * pitch
-                box = (left, top, left + size - 1, top + size - 1)
-                active = hero in played
-                border = colors.ROSTER_PLAYED if active else (138, 138, 138)
-                draw.rounded_rectangle(box, radius=RADIUS_CHIP, fill=colors.SURFACE_RAISED)
-                image = portraits.get(hero)
-                if image is None:
-                    draw.text((left + size / 2, top + size / 2), name[:1],
-                              font=font(13, bold=True), fill=colors.MUTED, anchor="mm")
-                else:
-                    portrait = ImageOps.fit(image.convert("RGBA"), (size, size), Image.Resampling.LANCZOS)
-                    alpha = portrait.getchannel("A")
-                    if not active:
-                        gray = ImageOps.grayscale(portrait)
-                        portrait = Image.merge("RGBA", (gray, gray, gray, alpha))
-                    canvas.paste(portrait, (left, top), ImageChops.multiply(alpha, smooth_mask(size, size, RADIUS_CHIP)))
-                draw.rounded_rectangle(box, radius=RADIUS_CHIP, outline=border, width=2 if active else 1)
+                draw_season_hero_tile(
+                    canvas, draw, left, top, size, name, portraits.get(hero), font, colors, active=hero in played,
+                )
 
 
 def fit_font(draw, text, font, width, largest, smallest):

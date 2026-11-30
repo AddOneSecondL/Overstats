@@ -36,6 +36,7 @@ ASSET_SECTION_DIRS = {
     "modTrait": "perk",
 }
 DEFAULT_ASSET_DOWNLOAD_WORKERS = 12
+TEMPORARY_MAP_FALLBACK_GUIDS = {"576460752303428538"}  # 格里姆火山 may be absent from older runtime catalogs.
 
 _CONFIG_LOCK = threading.Lock()
 _CONFIG_UPDATED = False
@@ -98,13 +99,33 @@ def _read_config_object(path: Path) -> Dict[str, Any]:
         return {}
 
 
+def _retain_local_map_fallbacks(data: Dict[str, Any], local: Dict[str, Any]) -> None:
+    pending = {
+        str(row["guid"]): row
+        for row in local.get("mapList") or ()
+        if isinstance(row, dict) and str(row.get("guid")) in TEMPORARY_MAP_FALLBACK_GUIDS
+    }
+    if not pending:
+        return
+    rows = []
+    for row in data.get("mapList") or ():
+        if isinstance(row, dict):
+            fallback = pending.pop(str(row.get("guid")), None)
+            if fallback is not None:
+                row = {**fallback, **{key: value for key, value in row.items() if value}}
+        rows.append(row)
+    data["mapList"] = rows + list(pending.values())
+
+
 def read_query_tool(default: Dict[str, Any] | None = None) -> Dict[str, Any]:
     # Git owns the resource configuration. Runtime owns only the remote cache.
     data = dict(default or {})
-    data.update(_read_config_object(QUERY_TOOL_PATH))
+    local = _read_config_object(QUERY_TOOL_PATH)
+    data.update(local)
     if os.environ.get("OVERSTATS_SCF_FROZEN_QUERY_TOOL") != "1":
         data.update({k: v for k, v in _read_config_object(QUERY_TOOL_RUNTIME_PATH).items()
                      if k not in MANUAL_KEYS})
+        _retain_local_map_fallbacks(data, local)
     return normalize_query_tool_config(data)
 
 
@@ -366,6 +387,7 @@ class QueryToolModule:
             remote_config = _run_async_sync(self.requests.fetch_remote_query_tool)
             merged_config = dict(local_config)
             merged_config.update(remote_config)
+            _retain_local_map_fallbacks(merged_config, local_config)
 
             for key in MANUAL_KEYS:
                 if key in local_config:

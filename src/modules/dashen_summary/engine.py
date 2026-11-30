@@ -366,9 +366,12 @@ async def _get_summary_match_lists_with_fight(
     return all_matches
 
 
-async def _fetch_weather_season_matches(runtime: SummaryRuntime, customer_token: str) -> List[Dict[str, Any]]:
+async def _fetch_weather_season_matches(
+    runtime: SummaryRuntime, customer_token: str, *, logical_season: int | None = None,
+) -> List[Dict[str, Any]]:
     """Fetch only the selected current season, without a date cutoff or prior-season fallback."""
-    logical_season = int(runtime.dashen.season)
+    if logical_season is None:
+        logical_season = int(runtime.dashen.season)
     request_season = None if logical_season == runtime.dashen.get_live_dashen_season() else logical_season
 
     async def fetch_mode(mode: str, fight: bool) -> List[Dict[str, Any]]:
@@ -425,15 +428,19 @@ async def _get_weather_matches(
     customer_token: str,
     include_previous_season: bool,
     fallback_matches: List[Dict[str, Any]],
+    *,
+    logical_season: int | None = None,
 ) -> List[Dict[str, Any]]:
     # Period selection may cross a rollover; the season chart must not do so.
     now_ts = time.time()
-    cache_key = (str(customer_token), int(runtime.dashen.season), "full-season")
+    if logical_season is None:
+        logical_season = int(runtime.dashen.season)
+    cache_key = (str(customer_token), logical_season, "full-season")
     cached = _WEATHER_MATCH_CACHE.get(cache_key)
     if cached and cached.get("expiry", 0) > now_ts:
         return [dict(match) for match in cached.get("matches", [])]
     try:
-        weather_matches = await _fetch_weather_season_matches(runtime, customer_token)
+        weather_matches = await _fetch_weather_season_matches(runtime, customer_token, logical_season=logical_season)
     except Exception:
         # Never label a recent/partial fallback as a complete season.
         raise ModuleError(error="summary_season_history_unavailable",
@@ -445,6 +452,13 @@ async def _get_weather_matches(
     while len(_WEATHER_MATCH_CACHE) > SUMMARY_WEATHER_MATCH_CACHE_MAX_SIZE:
         _WEATHER_MATCH_CACHE.pop(next(iter(_WEATHER_MATCH_CACHE)), None)
     return weather_matches
+
+
+async def get_current_season_matches(customer_token: str) -> tuple[int, List[Dict[str, Any]]]:
+    runtime = _load_runtime()
+    season_id = runtime.dashen.get_live_dashen_season()
+    matches = await _get_weather_matches(runtime, customer_token, False, [], logical_season=season_id)
+    return season_id, matches
 
 
 def _today_period(all_matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
