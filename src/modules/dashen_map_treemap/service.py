@@ -9,9 +9,6 @@ from ..query_tool import read_query_tool
 from .engine import MatchUsage, build_map_treemap, match_result, used_heroes
 
 
-DETAIL_BATCH_SIZE = 32
-
-
 async def _resolve_player(customer_token: str, target: str) -> dict:
     if customer_token:
         try:
@@ -39,36 +36,20 @@ async def _resolve_player(customer_token: str, target: str) -> dict:
     }
 
 
-def _match_usage(match, detail, player, summary) -> MatchUsage:
-    root = summary._detail_root(detail)
-    stadium = is_fight_match(match)
-    detail_heroes = set()
-    for container in (root, *((root.get("roundCountList") or ()) if stadium else ())):
-        if not isinstance(container, dict):
-            continue
-        detail_heroes.update(used_heroes(container))
-        _, focus, _ = summary._find_me(container, player)
-        if focus:
-            detail_heroes.update(used_heroes(focus))
-            hero = focus.get("heroGuid") or focus.get("heroId")
-            if hero:
-                detail_heroes.add(str(hero))
-
-    heroes = detail_heroes | used_heroes(match)
+def _match_usage(match: dict) -> MatchUsage:
+    heroes = used_heroes(match)
     primary = match.get("heroGuid") or match.get("heroId")
     if primary:
         heroes.add(str(primary))
 
     queue = str(match.get("gameMode") or "").casefold()
-    result = match_result(match.get("matchRet"))
     return MatchUsage(
-        map_ref=str(match.get("mapGuid") or root.get("mapGuid") or match.get("mapId") or root.get("mapId") or ""),
-        map_name=str(match.get("mapName") or root.get("mapName") or ""),
+        map_ref=str(match.get("mapGuid") or match.get("mapId") or ""),
+        map_name=str(match.get("mapName") or ""),
         queue="competitive" if "sport" in queue or queue.startswith("competitive") else "quick",
-        stadium=stadium,
-        result=match_result(root.get("matchRet")) if result is None else result,
+        stadium=is_fight_match(match),
+        result=match_result(match.get("matchRet")),
         heroes=frozenset(heroes),
-        has_hero_detail=bool(detail_heroes),
     )
 
 
@@ -77,14 +58,8 @@ async def query_map_treemap(payload: dict, *, render: bool = False) -> dict | by
     target = str(payload.get("bnet_id") or payload.get("bnetId") or payload.get("bnetID")
                  or payload.get("battle_tag") or payload.get("bnet_name") or payload.get("full_id") or "").strip()
     player = await _resolve_player(token, target)
-    token = player["customer_token"]
-    season, matches = await get_current_season_matches(token)
-    summary = _load_runtime().summary
-
-    usage = []
-    for start in range(0, len(matches), DETAIL_BATCH_SIZE):
-        details = await summary._fetch_details(token, matches[start:start + DETAIL_BATCH_SIZE], allow_unavailable=True)
-        usage.extend(_match_usage(match, detail, player, summary) for match, detail in details)
+    season, matches = await get_current_season_matches(player["customer_token"])
+    usage = (_match_usage(match) for match in matches)
 
     report = {
         "ok": True, "data_source": "dashen", "season": season,
@@ -93,5 +68,5 @@ async def query_map_treemap(payload: dict, *, render: bool = False) -> dict | by
     }
     if render:
         from .render import render_map_treemap
-        return await render_map_treemap(report, summary)
+        return await render_map_treemap(report, _load_runtime().summary)
     return report

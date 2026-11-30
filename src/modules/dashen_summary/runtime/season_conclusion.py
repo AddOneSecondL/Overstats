@@ -839,7 +839,7 @@ async def _fetch_season_match_lists(customer_token):
     return deduped
 
 
-async def _fetch_details(customer_token, matches, *, allow_unavailable=False):
+async def _fetch_details(customer_token, matches):
     async def fetch_one(match):
         match_id = match.get("matchId")
         if not match_id:
@@ -870,14 +870,7 @@ async def _fetch_details(customer_token, matches, *, allow_unavailable=False):
             return match, data
         return match, None
 
-    async def fetch_available(match):
-        try:
-            return await fetch_one(match)
-        except Exception:
-            return match, None
-
-    fetch = fetch_available if allow_unavailable else fetch_one
-    return await asyncio.gather(*(fetch(match) for match in matches))
+    return await asyncio.gather(*(fetch_one(match) for match in matches))
 
 
 def _find_me(detail, resolved_target):
@@ -1724,6 +1717,13 @@ def _load_font(size, bold=False):
     if bold and os.path.basename(getattr(font, "path", "")).lower() == "simhei.ttf":
         font.emulate_bold = True
     _SUMMARY_FONT_CACHE[cache_key] = font
+    return font
+
+
+@lru_cache(maxsize=16)
+def _load_battletag_font(size):
+    font = load_font(size, name="simhei.ttf", fallback="en.ttf", prefer_cjk=True, bold=True)
+    font.latin_display_font = load_font(size, name="bignoodletoooblique.ttf", fallback="BigNoodleToo.ttf")
     return font
 
 
@@ -4304,7 +4304,7 @@ async def _render_period_image(
     party_summary_height = _party_summary_height(stats)
     teammate_spotlight_height = _teammate_spotlight_height(stats)
     teammate_awards_height = _teammate_awards_height(stats)
-    full_id = str(resolved_target.get("full_id") or "Unknown Player")
+    full_id = str(resolved_target.get("full_id") or "Unknown Player").upper()
     display_name = full_id
     display_suffix = ""
     if "#" in full_id:
@@ -4364,7 +4364,7 @@ async def _render_period_image(
     inner_w = column_w - card_pad * 2
 
     measure_draw = _summary_draw(Image.new("RGBA", (width, 320), (0, 0, 0, 0)))
-    name_font = _load_font(44, bold=True)
+    name_font = _load_battletag_font(44)
     title_font = _load_font(20)
     risk_badge_font = _load_font(16, bold=True)
     display_name = _truncate_to_width(measure_draw, display_name, name_font, 420)
@@ -4621,8 +4621,15 @@ async def _render_period_image(
             wrap_start_x=name_x,
             row_gap=8,
         )
-    subtitle_text = f"{display_suffix} · {visual_title_text}" if display_suffix else visual_title_text
-    draw.text((name_x, subtitle_y), subtitle_text, font=title_font, fill=C.MUTED)
+    subtitle_x = name_x
+    subtitle_text = visual_title_text
+    if display_suffix:
+        suffix_font = _load_battletag_font(20)
+        baseline_y = subtitle_y + title_font.getmetrics()[0]
+        draw.text((subtitle_x, baseline_y), display_suffix, font=suffix_font, fill=C.MUTED, anchor="ls")
+        subtitle_x += _text_size(draw, display_suffix, suffix_font)[0]
+        subtitle_text = f" · {visual_title_text}"
+    draw.text((subtitle_x, subtitle_y), subtitle_text, font=title_font, fill=C.MUTED)
     profile_label = f"{period_scope_text}画像"
     profile_font = _load_font(20)
     label_w = _text_size(draw, profile_label, profile_font)[0]

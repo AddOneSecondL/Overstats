@@ -6,6 +6,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont
 _NUMBERS = re.compile(r"([0-9]+(?:[.,:/-][0-9]+)*%?)")
 # BattleTags stay in one face so the discriminator does not jump to the numeral font.
 _TOKENS = re.compile(r"(#?[A-Za-z][A-Za-z0-9_#.'\-]*|#[0-9]+|[0-9]+(?:[.,:/-][0-9]+)*%?)")
+_DISPLAY_ASCII = re.compile(r"([ -~]+)")
 _SUPERSAMPLE = 4
 _SMALL_TEXT_SIZE = 16
 _MASK_CACHE_MAX = 2048
@@ -160,6 +161,9 @@ class SmoothDraw(SummaryDraw):
         size = getattr(font, "size", None)
         if not text or size is None or getattr(font, "path", "") == self.numeric_font_path:
             return None
+        display = getattr(font, "latin_display_font", None)
+        if display is not None:
+            return [(part, display if part.isascii() else font) for part in _DISPLAY_ASCII.split(text) if part]
         # Display faces such as BigNoodle are chosen for their own Latin and digits.
         if getattr(font, "keep_face", False):
             return None

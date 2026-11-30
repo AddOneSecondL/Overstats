@@ -22,7 +22,6 @@ class MatchUsage:
     stadium: bool
     result: int | None
     heroes: frozenset[str]
-    has_hero_detail: bool
 
 
 def match_result(value) -> int | None:
@@ -80,20 +79,19 @@ def build_map_treemap(usage: Iterable[MatchUsage], config: dict) -> dict:
         entry = maps.setdefault((mode, name), {
             "name": name, "mode": mode, "icon_url": "", "map_guids": set(),
             "results": Counter(), "queues": defaultdict(Counter),
-            "heroes": defaultdict(Counter), "hero_detail_match_count": 0,
+            "heroes": defaultdict(Counter),
         })
         entry["icon_url"] = entry["icon_url"] or map_info.get("icon") or map_artwork.get((mode, name), "")
         map_guid = map_info.get("guid") or game.map_ref
         if map_guid:
             entry["map_guids"].add(str(map_guid))
-        entry["hero_detail_match_count"] += game.has_hero_detail
         entry["results"][game.result] += 1
         entry["queues"][game.queue][game.result] += 1
         queue_counts[game.queue][game.result] += 1
         mode_counts[mode][game.result] += 1
         total[game.result] += 1
 
-        # A hero can appear in both the list and detail, or multiple Stadium rounds.
+        # The primary hero and the list's hero entries can refer to the same hero by different IDs.
         canonical_heroes = {str(heroes_by_ref.get(ref.casefold(), {}).get("heroGuid") or ref) for ref in game.heroes}
         for hero in canonical_heroes:
             entry["heroes"][hero][game.result] += 1
@@ -116,7 +114,7 @@ def build_map_treemap(usage: Iterable[MatchUsage], config: dict) -> dict:
             "map_guids": sorted(entry["map_guids"]),
             **_stats(results), "pick_rate": 100 * results.total() / total_matches,
             "queues": {queue: _stats(entry["queues"][queue]) for queue in QUEUE_LABELS},
-            "hero_detail_match_count": entry["hero_detail_match_count"], "heroes": heroes,
+            "hero_detail_match_count": 0, "heroes": heroes,
         })
     map_rows.sort(key=lambda row: (-row["match_count"], row["name"], row["mode"]))
 
@@ -128,5 +126,5 @@ def build_map_treemap(usage: Iterable[MatchUsage], config: dict) -> dict:
             for mode, counts in sorted(mode_counts.items(), key=lambda pair: (-pair[1].total(), pair[0]))
         ],
         "maps": map_rows,
-        "hero_detail_match_count": sum(row["hero_detail_match_count"] for row in map_rows),
+        "hero_detail_match_count": 0,
     }

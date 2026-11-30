@@ -8,7 +8,7 @@ from math import ceil
 from PIL import Image, ImageOps
 
 from ..dashen_summary.runtime.render_gate import get_global_render_semaphore
-from ..dashen_summary.runtime.season_panels import HERO_ROSTER_ROLES, HERO_ROSTER_TILE, draw_season_hero_tile
+from ..dashen_summary.runtime.season_panels import HERO_ROSTER_ROLES, HERO_ROSTER_TILE, draw_season_hero_tile, fit_font
 from ..dashen_summary.runtime.summary_style import C, RADIUS_CARD, RADIUS_CHIP, RADIUS_TILE, horizontal_scrim, mix, themed, with_alpha
 from ..dashen_summary.runtime.summary_typography import smooth_mask
 from ..map_modes import draw_map_mode_icon
@@ -26,10 +26,9 @@ INNER_W = COLUMN_W - 2 * CARD_PAD
 BAR_PAD = 16
 BAR_GAP = 8
 HERO_GAP = 5
-ROLE_GAP = 13
-ROLE_LABEL_HEIGHT = 21
+BAR_BOTTOM_PAD = 11
 HERO_FRAME_GRAY = (130, 132, 137)
-HERO_ROLES = HERO_ROSTER_ROLES + (("Unknown", "其他"),)
+HERO_ROLE_ORDER = tuple(role for role, _ in HERO_ROSTER_ROLES) + ("Unknown",)
 QUEUES = tuple(QUEUE_LABELS)
 
 
@@ -38,10 +37,9 @@ class MapBar:
     row: dict
     rank: int | None
     featured: bool
-    hero_groups: tuple[tuple[str, str, list[dict]], ...]
+    hero_slots: tuple[tuple[int, dict], ...]
     hero_size: int
     heroes_per_line: int
-    hero_column_width: int
     hero_top: int
     height: int
 
@@ -73,19 +71,24 @@ def _layout_ranking(maps, key: str) -> list[MapBar]:
     for index, row in enumerate(ordered, 1):
         rank = index if row[key] is not None else None
         featured = rank is not None and rank <= 3
-        groups = {role: [] for role, _ in HERO_ROLES}
+        groups = {role: [] for role in HERO_ROLE_ORDER}
         for hero in row["heroes"]:
             groups.get(hero.get("role"), groups["Unknown"]).append(hero)
-        hero_groups = tuple((role, label, groups[role]) for role, label in HERO_ROLES if groups[role])
         size = 36 if featured else HERO_ROSTER_TILE
-        hero_top = 116 if featured else 86
-        columns = max(1, len(hero_groups))
-        column_width = (INNER_W - 2 * BAR_PAD - (columns - 1) * ROLE_GAP) // columns
-        per_line = (column_width + HERO_GAP) // (size + HERO_GAP)
-        lines = max((ceil(len(heroes) / per_line) for _, _, heroes in hero_groups), default=1)
-        role_label_height = ROLE_LABEL_HEIGHT if hero_groups else 0
-        height = hero_top + role_label_height + lines * (size + HERO_GAP) - HERO_GAP + BAR_PAD
-        bars.append(MapBar(row, rank, featured, hero_groups, size, per_line, column_width, hero_top, height))
+        hero_top = 57 if featured else 48
+        per_line = (INNER_W - 2 * BAR_PAD + HERO_GAP) // (size + HERO_GAP)
+        hero_slots = []
+        next_slot = 0
+        for heroes in groups.values():
+            if not heroes:
+                continue
+            if next_slot % per_line:
+                next_slot += 1
+            hero_slots.extend(enumerate(heroes, start=next_slot))
+            next_slot += len(heroes)
+        lines = max(1, ceil(next_slot / per_line))
+        height = hero_top + lines * (size + HERO_GAP) - HERO_GAP + BAR_BOTTOM_PAD
+        bars.append(MapBar(row, rank, featured, tuple(hero_slots), size, per_line, hero_top, height))
     return bars
 
 
@@ -115,31 +118,37 @@ def _draw_map_bar(canvas, draw, font, summary, bar, artwork, portraits, key, sca
     outline = mix(color, C.SURFACE_RAISED, .64 if bar.featured else .34)
     draw.rounded_rectangle(box, radius=RADIUS_TILE, outline=outline, width=2 if bar.featured else 1)
 
-    title_y = y + (35 if bar.featured else 26)
-    rank_size = 32 if bar.featured else 28
+    title_y = y + (23 if bar.featured else 20)
+    rank_size = 27 if bar.featured else 23
     rank_color = C.ACCENT if bar.featured else C.MUTED
     draw.rounded_rectangle((left, title_y - rank_size // 2, left + rank_size + 3, title_y + rank_size // 2),
                            radius=7, fill=C.SURFACE_RAISED, outline=with_alpha(rank_color, 110))
     draw.text((left + (rank_size + 3) / 2, title_y), str(bar.rank) if bar.rank is not None else "—",
-              font=font(19 if bar.featured else 14, bold=True), fill=rank_color, anchor="mm")
-    name_x = left + rank_size + 15
+              font=font(17 if bar.featured else 14, bold=True), fill=rank_color, anchor="mm")
+    name_x = left + rank_size + 12
     rate = _pct(value)
-    rate_font = font(34 if bar.featured else 27, bold=True)
+    rate_font = font(30 if bar.featured else 25, bold=True)
     rate_width = draw.textlength(rate, font=rate_font)
-    name_font = font(25 if bar.featured else 20, bold=True)
-    name = summary._truncate_to_width(draw, row["name"], name_font, right - name_x - rate_width - 15, suffix="…")
+    meta_font = font(12)
+    meta = (
+        row["mode"], f'{row["match_count"]}场',
+        *(f'{QUEUE_LABELS[queue]}{_pct(row["queues"][queue]["win_rate"]).replace(".0%", "%")}' for queue in QUEUES),
+    )
+    meta_gap = 8
+    meta_widths = [draw.textlength(text, font=meta_font) for text in meta]
+    meta_width = sum(meta_widths) + meta_gap * (len(meta) - 1)
+    name_width = right - name_x - rate_width - meta_width - 2 * (meta_gap + 2)
+    name_font = fit_font(draw, row["name"], font, name_width, 23 if bar.featured else 20, 15)
+    name = summary._truncate_to_width(draw, row["name"], name_font, name_width, suffix="…")
     draw.text((name_x, title_y), name, font=name_font, fill=C.INK, anchor="lm")
+    meta_x = name_x + draw.textlength(name, font=name_font) + meta_gap + 2
+    for text, width in zip(meta, meta_widths):
+        draw.text((meta_x, title_y), text, font=meta_font, fill=C.TEXT, anchor="lm")
+        meta_x += width + meta_gap
     draw.text((right, title_y), rate, font=rate_font, fill=color, anchor="rm")
 
-    meta_y = y + (70 if bar.featured else 53)
-    has_icon = draw_map_mode_icon(canvas, row["mode"], left, meta_y - 8, size=16, color=C.MUTED)
-    queues = "  ·  ".join(f'{QUEUE_LABELS[queue]}胜率 {_pct(row["queues"][queue]["win_rate"])}' for queue in QUEUES)
-    meta = f'{row["mode"]}  ·  {row["match_count"]} 场  ·  {queues}'
-    draw.text((left + (22 if has_icon else 0), meta_y), meta, font=font(14 if bar.featured else 13),
-              fill=C.TEXT, anchor="lm")
-
-    track_y = y + (91 if bar.featured else 70)
-    track_h = 7 if bar.featured else 5
+    track_h = 6 if bar.featured else 4
+    track_y = y + bar.hero_top - track_h - 6
     draw.rounded_rectangle((left, track_y, right, track_y + track_h - 1),
                            radius=track_h / 2, fill=with_alpha(C.INK, 48))
     length = min(right - left + 1, round((right - left + 1) * (value or 0) / scale))
@@ -147,32 +156,21 @@ def _draw_map_bar(canvas, draw, font, summary, bar, artwork, portraits, key, sca
         draw.rounded_rectangle((left, track_y, left + length - 1, track_y + track_h - 1),
                                radius=track_h / 2, fill=color)
 
-    role_y = y + bar.hero_top
-    if not bar.hero_groups:
-        draw.text((left, role_y + bar.hero_size // 2), "暂无英雄记录", font=font(13), fill=C.MUTED, anchor="lm")
+    hero_y = y + bar.hero_top
+    if not bar.hero_slots:
+        draw.text((left, hero_y + bar.hero_size // 2), "暂无英雄记录", font=font(13), fill=C.MUTED, anchor="lm")
         return
-    _draw_hero_groups(canvas, draw, font, summary, bar, portraits, left, role_y, y + bar.height - BAR_PAD)
-
-
-def _draw_hero_groups(canvas, draw, font, summary, bar, portraits, left, top, bottom):
     pitch = bar.hero_size + HERO_GAP
-    for group, (role, label, heroes) in enumerate(bar.hero_groups):
-        column_x = left + group * (bar.hero_column_width + ROLE_GAP)
-        if group:
-            divider_x = column_x - ROLE_GAP // 2
-            draw.line((divider_x, top, divider_x, bottom - 1), fill=with_alpha(C.INK, 43), width=1)
-        draw.text((column_x, top + 7), label, font=font(13, bold=True),
-                  fill=C.ROLE_COLORS.get(role, C.MUTED), anchor="lm")
-        for index, hero in enumerate(heroes):
-            line, column = divmod(index, bar.heroes_per_line)
-            hx = column_x + column * pitch
-            hy = top + ROLE_LABEL_HEIGHT + line * pitch
-            rate = hero["win_rate"]
-            draw_season_hero_tile(canvas, draw, hx, hy, bar.hero_size, hero["name"],
-                                  portraits.get(hero["hero_guid"]), font, C, border=_hero_border_color(rate))
-            if rate == 100:
-                summary._draw_rainbow_border(draw, (hx, hy, hx + bar.hero_size - 1, hy + bar.hero_size - 1),
-                                             radius=RADIUS_CHIP, width=3)
+    for slot, hero in bar.hero_slots:
+        line, column = divmod(slot, bar.heroes_per_line)
+        hx = left + column * pitch
+        hy = hero_y + line * pitch
+        rate = hero["win_rate"]
+        draw_season_hero_tile(canvas, draw, hx, hy, bar.hero_size, hero["name"],
+                              portraits.get(hero["hero_guid"]), font, C, border=_hero_border_color(rate))
+        if rate == 100:
+            summary._draw_rainbow_border(draw, (hx, hy, hx + bar.hero_size - 1, hy + bar.hero_size - 1),
+                                         radius=RADIUS_CHIP, width=3)
 
 
 def _draw_ranking(canvas, draw, font, summary, bars, artwork, portraits, key, x, y, end):
@@ -268,8 +266,8 @@ def _render_report(report, summary, portraits, artwork):
     _draw_artwork(canvas, draw, banner, banner_art, RADIUS_CARD, C.BANNER_SCRIM, C.SURFACE)
     draw.rounded_rectangle(banner, radius=RADIUS_CARD, outline=C.STROKE)
 
-    name_font = font(40, bold=True)
-    name = summary._truncate_to_width(draw, report["player"]["full_id"], name_font, 480, suffix="…")
+    name_font = summary._load_battletag_font(40)
+    name = summary._truncate_to_width(draw, report["player"]["full_id"].upper(), name_font, 480, suffix="…")
     draw.text((MARGIN + 25, header_y + 56), name, font=name_font, fill=C.INK, anchor="lm")
     draw.text((MARGIN + 25, header_y + 101), "地图云图", font=font(18, bold=True), fill=C.TEXT, anchor="lm")
 
@@ -301,9 +299,8 @@ def _render_report(report, summary, portraits, artwork):
             _draw_ranking(canvas, draw, font, summary, bars, artwork, portraits, key, x, ranking_y, end)
         draw.text((MARGIN, footer_y), "选取率按对局占比计算。胜率按有结果的对局计算，包含平局。",
                   font=font(13), fill=C.MUTED, anchor="la")
-        if report["hero_detail_match_count"] < report["match_count"]:
-            coverage = f'英雄明细覆盖 {report["hero_detail_match_count"]}/{report["match_count"]} 场，其余场次使用对局列表的英雄记录。'
-            draw.text((MARGIN, footer_y + 22), coverage, font=font(13), fill=C.MUTED, anchor="la")
+        draw.text((MARGIN, footer_y + 22), "英雄使用记录和胜率按对局列表中记录的英雄统计。",
+                  font=font(13), fill=C.MUTED, anchor="la")
     else:
         draw.rounded_rectangle((MARGIN, mode_y, WIDTH - MARGIN, mode_y + 96), radius=RADIUS_CARD,
                                fill=C.SURFACE, outline=C.STROKE)
