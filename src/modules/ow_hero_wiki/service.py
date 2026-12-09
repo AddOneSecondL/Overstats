@@ -33,7 +33,7 @@ from .requests import (
 HERO_WIKI_UNAVAILABLE_MESSAGE = "当前暂时无法获取英雄维基资料。"
 QUESTION_UNAVAILABLE_MESSAGE = "当前问答不可用，请稍后重试。"
 STRUCTURED_CACHE_TTL_SECONDS = PAGE_CACHE_TTL_SECONDS
-STRUCTURED_CACHE_VERSION = 1
+STRUCTURED_CACHE_VERSION = 2
 STRUCTURED_PAYLOAD_VERSION = "v5-assets-localization"
 RENDER_CACHE_VERSION = "v9-tags-parameter-bands"
 FANDOM_TITLE_OVERRIDES = {
@@ -483,6 +483,8 @@ class OWHeroWikiModule:
         variables = _extract_variables(page.wikitext)
         infobox = _parse_infobox(page.wikitext, variables=variables)
         abilities = _extract_section_cards(page.wikitext, "Abilities", variables=variables)
+        if not abilities:
+            abilities = _extract_section_cards(page.wikitext, "Weapons", variables=variables)
         perks = _extract_section_cards(page.wikitext, "Perks", variables=variables)
 
         if not abilities and not perks:
@@ -1250,6 +1252,8 @@ def _extract_overview_text(wikitext: str, *, variables: Mapping[str, str] | None
 
 
 def _parse_cards_from_text(block_text: str, *, variables: Mapping[str, str] | None = None) -> list[Dict[str, str]]:
+    # The wiki can close one card and open the next on the same line.
+    block_text = re.sub(r"(?im)^([ \t]*\}\})(?=[ \t]*\{\{Ability[_ ]details\b)", r"\1\n", block_text)
     cards = []
     for block in _extract_template_blocks(block_text, r"\{\{Ability[_ ]details\b"):
         fields = _parse_template_fields(block, variables=variables)
@@ -1385,7 +1389,8 @@ def _normalize_query_tool_category(value: Any) -> str:
 
 
 def _card_group_key(card: Mapping[str, Any]) -> str:
-    ability_type = _normalize_query_tool_category(card.get("ability_type") or "")
+    primary_type = str(card.get("ability_type") or "").partition(" / ")[0]
+    ability_type = _normalize_query_tool_category(primary_type)
     if ability_type:
         return ability_type
     key = _normalize_free_key(card.get("key") or "")

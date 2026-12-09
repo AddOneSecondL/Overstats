@@ -55,7 +55,8 @@ CHARA_NAME = {
     "西拉": ["sierra", "Sierra", "sierra", "SIERRA", "西拉", "鸟人", "拉稀", "埃科", "希拉", "茜拉", "拉西"],
     "死怨": ["shion", "Shion", "shion", "SHION", "死怨"],
     "D.Mon": ["d.mon","D.Mon","d.mon","D.MON","D.Mon"],
-    "血律": ["doctrine","Doctrine","doctrine","DOCTRINE","血律","吸血鬼"]
+    "血律": ["doctrine","Doctrine","doctrine","DOCTRINE","血律","吸血鬼"],
+    "哈德逊": ["hudson", "Hudson", "hudson", "HUDSON", "哈德逊", "哈德遜", "哈德森"],
 }
 
 RANK_DIST = {

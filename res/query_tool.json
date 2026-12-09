@@ -2004,6 +2004,18 @@
       "cover": "https://img.166.net/gameyw-misc/opd/squash/20261010/131330-wtfbl0d4h9.png",
       "destinyHeroBanner": "",
       "ddHeroIcon": ""
+    },
+    {
+      "id": "0x02E000000000057F",
+      "heroGuid": "207165582859044223",
+      "roleGuid": "972777519512029262",
+      "roleType": "dps",
+      "name": "哈德逊",
+      "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d264b22e6ddd205ff85afb6711ad1c1eeaeb812a9f2b0b9a0a54d3df0db9c10e.png",
+      "smallIconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/bf56b3eab906ff49b6883796ccc1984b2cbcbb3c145615e8f49965d2753a0034.png",
+      "cover": "",
+      "destinyHeroBanner": "",
+      "ddHeroIcon": ""
     }
   ],
   "mapList": [
@@ -19946,6 +19958,27 @@
       "valueGuid": "603482350067646495",
       "valueText": "消灭",
       "valueType": "通用数据"
+    },
+    {
+      "heroGuid": "207165582859044223",
+      "heroName": "哈德逊",
+      "valueGuid": "603482350067647671",
+      "valueText": "对英雄伤害量",
+      "valueType": "通用数据"
+    },
+    {
+      "heroGuid": "207165582859044223",
+      "heroName": "哈德逊",
+      "valueGuid": "603482350067646507",
+      "valueText": "最后一击",
+      "valueType": "通用数据"
+    },
+    {
+      "heroGuid": "207165582859044223",
+      "heroName": "哈德逊",
+      "valueGuid": "603482350067646497",
+      "valueText": "累计游戏时间",
+      "valueType": "通用数据"
     }
   ],
   "heroPerkList": {
@@ -21352,6 +21385,16 @@
       "startTime": "2026.6",
       "endTime": "",
       "desc": "S24"
+    },
+    "25": {
+      "startTime": "2026.10.7",
+      "endTime": "2026.12.9",
+      "desc": "暗红之律"
+    },
+    "26": {
+      "startTime": "2026.12.9",
+      "endTime": "",
+      "desc": "逐风探影"
     }
   },
   "heroConfig": {
@@ -35518,6 +35561,108 @@
         "icon": "https://blz-contentstack-images.akamaized.net/v3/assets/blt2477dcaf4ebd440c/blt041c4d83ae3287a0/69cc428843e962000864141a/Survivor.svg",
         "asset": "subroles/survivor.png",
         "description": "位移技能会激活被动生命值恢复"
+      }
+    },
+    "00000000057F.075": {
+      "GUID": "00000000057F.075",
+      "Name": "哈德逊",
+      "Description": "哈德逊是纽约中城的智械私家侦探。他善于追查疑案，正寻找归零者入侵后失踪的智械居民。",
+      "Class": "Damage",
+      "IsHero": true,
+      "Loadouts": [
+        {
+          "Name": "审讯者",
+          "NameEN": "Interrogator",
+          "Description": "手枪每次开火同时发射四发弹药。",
+          "Category": "Weapon",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/23adc2a4562b214e02ef1049f17254bf9f96193f1ccd4cbbae0bee4e92fe6516.png"
+        },
+        {
+          "Name": "挡雨伞",
+          "NameEN": "Weatherproof",
+          "Description": "撑开无法摧毁的雨伞，击退敌人并格挡伤害。",
+          "Category": "Ability",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/c9f0c51dfdea840ccfe3d6eed7f4b71d216171a99e4cb6c07ea6bbbcb2085902.png"
+        },
+        {
+          "Name": "飞檐索",
+          "NameEN": "High Line",
+          "Description": "射出抓钩抓住地形，借力向前摆荡。",
+          "Category": "Ability",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/e9a33312d310d9102726d181dd9bc485b863c82f57b953d9db9ee8a05101204e.png"
+        },
+        {
+          "Name": "大摆拳",
+          "NameEN": "Roughhouse",
+          "Description": "向前冲刺并挥拳，使命中的敌人减速。",
+          "Category": "Ability",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/5ad111b87cca7e59454837be9120a45d393cb601e06468a6a42845352405fc21.png"
+        },
+        {
+          "Name": "关灯开揍",
+          "NameEN": "Lights Out",
+          "Description": "发射爆炸物限制敌方视野，同时提高自身攻速和移速。",
+          "Category": "UltimateAbility",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/c05b565d69c71e7947f845376b3ec1a58fdd174bd49e02d8cd24ebb8ef54b7f2.png"
+        },
+        {
+          "Name": "严密盯梢",
+          "NameEN": "Stakeout",
+          "Description": "显示正在占领或争夺目标的敌人位置。",
+          "Category": "PassiveAbility",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/476805fd06715814b8efb3b2835ae9214c9aeb3e9979e6d8fa068e78773a43d7.png"
+        },
+        {
+          "Name": "副职责：专业",
+          "Description": "消灭敌人后在短时间内加快装弹速度",
+          "Category": "Subrole",
+          "IconUrl": "https://blz-contentstack-images.akamaized.net/v3/assets/blt2477dcaf4ebd440c/blt289e9f8acb0b9479/69cc4288f66e9400087af437/Specialist.svg"
+        }
+      ],
+      "Perks": [
+        {
+          "Name": "抵御风雪",
+          "NameEN": "Storm Protection",
+          "Description": "挡雨伞的持续时间延长1秒。",
+          "Category": "Perk",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/65d68f9958be81bbcf7f9693d1ab1a6c569e1ff7661d62a16b171181fc099d47.png"
+        },
+        {
+          "Name": "隐秘监听",
+          "NameEN": "Wiretap",
+          "Description": "急救包额外恢复30点生命值，并显示拾取急救包的敌人位置。",
+          "Category": "Perk",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/0101d3286c4d332e41a105e296d8054fc767b82989029eef4da3b5519e80777f.png"
+        },
+        {
+          "Name": "静电充能",
+          "NameEN": "Static Recharge",
+          "Description": "将100点生命值转化为护盾。大摆拳命中时，在2秒内恢复75点护盾。",
+          "Category": "Perk",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/ef0eeb9617c5520dfbf173992812b42da4868cd1e1dbcb94af593a1f22e248ba.png"
+        },
+        {
+          "Name": "一拳 KO",
+          "NameEN": "Knockout",
+          "Description": "造成消灭会重置大摆拳的冷却时间。",
+          "Category": "Perk",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d1e05d0d57d37796bdef25fce7329b3872e6bbe3bd9c2ca932b6d7674f808603.png"
+        }
+      ],
+      "Official": {
+        "Slug": "hudson",
+        "SourceUrl": "https://overwatch.blizzard.com/en-us/heroes/hudson/",
+        "Description": "哈德逊是纽约中城的智械私家侦探。他善于追查疑案，正寻找归零者入侵后失踪的智械居民。",
+        "Location": "美国纽约",
+        "Birthday": "3月14日（年龄：46）",
+        "PortraitUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d264b22e6ddd205ff85afb6711ad1c1eeaeb812a9f2b0b9a0a54d3df0db9c10e.png"
+      },
+      "Subrole": {
+        "key": "Specialist",
+        "displayName": "专业",
+        "icon": "https://blz-contentstack-images.akamaized.net/v3/assets/blt2477dcaf4ebd440c/blt289e9f8acb0b9479/69cc4288f66e9400087af437/Specialist.svg",
+        "asset": "subroles/specialist.png",
+        "description": "消灭敌人后在短时间内加快装弹速度"
       }
     }
   }
