@@ -53,7 +53,7 @@
 | 游戏天数、连续活跃天数、最忙的一天 | beginTs | 统一时区；空白日期不等于已经验证无记录 |
 | 星期/开局小时胜率与场次热图 | beginTs、matchRet | 这是开局时间分布，不是实际在线时长 |
 | 近 7 天与赛季前段的胜率对比 | beginTs、matchRet | 明确样本数量与不重叠比较区间 |
-| 单场击杀/助攻/伤害/治疗/承伤纪录 | kill、assist、heroDamage、cure、resistDamage | 字段缺失跳过；按模式/职责分组更公平 |
+| 单场击杀/助攻/伤害/治疗/阻挡纪录 | kill、assist、heroDamage、cure、resistDamage | 字段缺失跳过；按模式/职责分组更公平 |
 | 汇总 KDA、均场输出与治疗 | kill、assist、death、heroDamage、cure | 不等于每 10 分钟指标；零死亡处理需说明 |
 | 上游最高值标记次数 | killMax 等 | 标记比较范围未经核实，不直接称为全场 MVP |
 | 段位快照变化 | rankInfo | 可为空；快照不等于每局准确加减分 |

@@ -2698,7 +2698,7 @@ def _build_data_king(detail_pairs, resolved_target):
     metric_rules = [
         ("伤害王", "heroDamage", 12000, "单场最高伤害"),
         ("治疗王", "cure", 10000, "单场最高治疗"),
-        ("承伤王", "resistDamage", 9000, "单场最高阻挡"),
+        ("阻挡王", "resistDamage", 9000, "单场最高阻挡"),
         ("收割王", "finalHit", 15, "单场最后一击"),
         ("单挑王", "soloKills", 5, "单场单杀"),
         ("推车王", "targetCompetingTime", 90, "单场夺点时间"),

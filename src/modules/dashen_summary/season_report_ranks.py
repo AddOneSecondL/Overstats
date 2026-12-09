@@ -13,10 +13,15 @@ from .runtime.summary_perks import guid
 from .season_report_fields import number
 
 STADIUM_RANKS = ("菜鸟", "新秀", "斗士", "精英", "专家", "全明星", "传奇")
+REPORT_QUEUE_GUIDS = {
+    "445856363109679912": "preset",
+    "445856363109679913": "open",
+}
+ROLE_FIELDS = ("role_type", "roleType", "role_guid", "roleGuid", "raw_role_type")
 
 
 def rank_role(row):
-    return next((role for field in ("role_type", "roleType", "role_guid", "roleGuid", "mode_type", "modeType")
+    return next((role for field in (*ROLE_FIELDS, "mode_type", "modeType")
                  if (role := normalize_rank_role(row.get(field)))), None)
 
 
@@ -78,24 +83,42 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
 
     for row in rank_rows:
         role = rank_role(row)
+        raw_role_type = row.get("role_type")
+        if str(raw_role_type or "").strip().casefold() not in {"", "unknown"} and normalize_rank_role(raw_role_type) is None:
+            row.setdefault("raw_role_type", raw_role_type)
+        has_role_id = any(str(row.get(field) or "").strip().casefold() not in {"", "unknown"} for field in ROLE_FIELDS)
+        mode_type = str(row.get("mode_type") or "").strip().casefold()
+        mode_type_is_guid = guid(mode_type).isdecimal()
+        unknown_role_id = role is None and (has_role_id or (mode_type != "0" and mode_type_is_guid))
         queue_id = guid(row.get("ruleset_queue_guid"))
         categories = candidates.get(queue_id, set())
-        mode = str(row.get("queue_mode") or "").strip()
-        explicit = queue_mode(mode) or queue_mode(row.get("mode_type"))
-        generic_mode = mode.casefold() in {"", "sport"}
+        mode = str(row.get("queue_mode") or "").strip().casefold()
+        if mode in {"", "sport"} and mode_type and not mode_type_is_guid and (
+            queue_mode(mode_type) or not normalize_rank_role(mode_type)
+        ):
+            mode = mode_type
+        generic_mode = mode in {"", "sport"}
+        explicit = queue_mode(mode)
+        unknown_mode = explicit is None and not generic_mode
         rank_names = [re.sub(r"\d+\s*$", "", str(row.get(key) or "").replace("\u200c", "")).strip()
                       for key in ("final_rank_level", "max_rank_level")]
-        if explicit is None and any(name in STADIUM_RANKS for name in rank_names):
-            explicit = "stadium"
-        if explicit is None and generic_mode and role == "open" and not categories:
-            explicit = "open"
+        known_queue = REPORT_QUEUE_GUIDS.get(queue_id)
+        zero_mode = str(row.get("mode_type")).strip() == "0"
         totals = matching_tracks(row, role, queue_id)
-        if explicit:
+        if unknown_mode:
+            categories = set()
+        elif explicit:
             categories = {explicit}
-        elif not categories and generic_mode and can_compare_totals:
+        elif not categories and known_queue:
+            categories = {known_queue}
+        elif not categories and any(name in STADIUM_RANKS for name in rank_names):
+            categories = {"stadium"}
+        elif not categories and queue_id in {"", "0"} and (role == "open" or (zero_mode and role is None)):
+            categories = {"open"}
+        elif not categories and not unknown_role_id and can_compare_totals:
             categories = {queue for queue, _ in totals}
         category = next(iter(categories)) if len(categories) == 1 else "unknown"
-        if category in {"preset", "stadium"} and not role:
+        if category in {"preset", "stadium"} and not role and not unknown_role_id:
             roles_with_guid = {card_role for queue, card_role, _, card_ids in cards
                                if queue == category and queue_id in card_ids}
             roles_with_totals = {card_role for queue, card_role in totals if queue == category}
@@ -103,7 +126,10 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
             if len(roles) == 1:
                 role = next(iter(roles))
         row["queue_type"] = category
-        row["queue_label"] = ROLE_LABELS.get(role, QUEUE_LABELS[category]) if category == "unknown" else QUEUE_LABELS[category]
+        if category == "unknown":
+            row["queue_label"] = "竞技 6V6" if mode == "sportv6" else ROLE_LABELS.get(role, "队列未识别")
+        else:
+            row["queue_label"] = QUEUE_LABELS[category]
         row["role_type"] = "open" if category == "open" else role if role in ROLE_LABELS else "unknown"
         row["queue_key"] = rank_queue_key(category, row["role_type"])
     return rank_rows

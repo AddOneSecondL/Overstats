@@ -22,20 +22,19 @@ def number(value):
         return None
 
 
+MATCH_MODE_LABELS = {
+    "leisure": "快速", "leisurepreset": "快速", "leisureopen": "快速开放", "leisurev6": "快速6V6",
+    "sport": "竞技", "sportpreset": "竞技预设", "sportopen": "竞技开放", "sportv6": "竞技6V6",
+    "quickfight": "角斗快速", "leisurefight": "角斗快速", "sportfight": "角斗竞技",
+}
+
+
 def mode_label(match):
-    mode = str(match.get("gameMode") or "").lower()
-    if "fight" in mode:
-        return "角斗竞技" if "sport" in mode else "角斗快速"
-    if "v6" in mode or "6v6" in mode:
-        return "竞技6V6" if "sport" in mode else "快速6V6"
-    if "sport" in mode:
-        return "竞技开放" if "open" in mode else "竞技预设"
-    return "快速开放" if "open" in mode else "快速"
+    return MATCH_MODE_LABELS.get(str(match.get("gameMode") or "").strip().casefold(), "模式未识别")
 
 
 def competitive(match):
-    mode = str(match.get("gameMode") or "").lower()
-    return "sport" in mode and "fight" not in mode
+    return mode_label(match) in {"竞技预设", "竞技开放"}
 
 
 def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x: str(x or ""), *,
@@ -143,7 +142,7 @@ def season_chip(draw, x, center_y, place, font, colors, size=13):
 
 MODE_COLOR_KEYS = {
     "快速": "INFO", "快速开放": "INFO", "快速6V6": "INFO",
-    "竞技预设": "ACCENT", "竞技开放": "DRAW", "竞技6V6": "ACCENT",
+    "竞技": "ACCENT", "竞技预设": "ACCENT", "竞技开放": "DRAW", "竞技6V6": "ACCENT",
     "角斗快速": "WIN", "角斗竞技": "LOSS",
 }
 
@@ -193,7 +192,7 @@ def season_panel_height():
     return 212
 
 
-def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
+def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit, *, compare_period=True):
     x, y, right, bottom = [int(v) for v in box]
     total = data["total"]
     divider_top, divider_bottom = y + 2, bottom - 4
@@ -268,7 +267,8 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
 
     # --- season totals, laid out like the 总体数据 tiles
     draw.text((zone_c, y + 8), "赛季累计", font=font(14, bold=True), fill=colors.MUTED, anchor="lm")
-    draw.text((right, y + 8), "括号内为赛季减本期", font=font(12), fill=colors.FAINT, anchor="rm")
+    if compare_period:
+        draw.text((right, y + 8), "括号内为赛季减本期", font=font(12), fill=colors.FAINT, anchor="rm")
     metrics = data["metrics"]
     cell_w = (right - zone_c) / 3
     partial = False
@@ -281,11 +281,12 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit):
         draw.text((cell_x, cell_y), label + ("*" if covered < count else ""), font=font(14), fill=colors.MUTED)
         value_text = compact(value, kda=is_kda)
         draw.text((cell_x, cell_y + 22), value_text, font=fit_font(draw, value_text, font, cell_w - 12, 26, 17), fill=colors.INK)
-        delta_text = "(" + compact(delta, signed=is_kda, kda=is_kda) + ")"
-        delta_color = colors.FAINT
-        if is_kda and delta is not None and abs(delta) >= .005:
-            delta_color = colors.WIN if delta > 0 else colors.LOSS
-        draw.text((cell_x, cell_y + 56), delta_text, font=font(12, bold=is_kda), fill=delta_color)
+        if compare_period:
+            delta_text = "(" + compact(delta, signed=is_kda, kda=is_kda) + ")"
+            delta_color = colors.FAINT
+            if is_kda and delta is not None and abs(delta) >= .005:
+                delta_color = colors.WIN if delta > 0 else colors.LOSS
+            draw.text((cell_x, cell_y + 56), delta_text, font=font(12, bold=is_kda), fill=delta_color)
     if data["hero_catalog_count"]:
         cell_x, cell_y = zone_c + 2 * cell_w, y + 116
         coverage = f'{data["used_hero_count"]}/{data["hero_catalog_count"]}'
