@@ -259,7 +259,8 @@ async def fetch_report(token, role_id, season=None, *, with_season_statistics=Fa
                 report["season"]["season"] = selected_season
             data = mapping(payload.get("data"))
             own_token = own_match_token(data, role_id)
-            unresolved_ranks = any(row["queue_key"] is None for row in report["ranks"])
+            unresolved_ranks = any(row["queue_key"] is None or row.get("queue_source") == "report_hint"
+                                   for row in report["ranks"])
             recent_season = resolve_season()
             if (not report["player_name"] or unresolved_ranks or with_season_statistics) and not own_token and selected_season != recent_season:
                 try:
@@ -326,7 +327,8 @@ async def fetch_report(token, role_id, season=None, *, with_season_statistics=Fa
                 results = await asyncio.gather(*enrichment)
                 if with_season_statistics:
                     matches = results[-1]
-                    remaining_ranks = [row for row in report["ranks"] if row["queue_type"] == "unknown"]
+                    remaining_ranks = [row for row in report["ranks"]
+                                       if row["queue_type"] == "unknown" or row.get("queue_source") == "report_hint"]
                     if matches and remaining_ranks:
                         classify_ranks(remaining_ranks, matches=matches)
     except (httpx.HTTPError, ValueError):

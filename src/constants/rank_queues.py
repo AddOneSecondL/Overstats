@@ -12,6 +12,7 @@ RANKED_QUEUE_GUIDS = {
     445856363109679821: "preset",  # Season 20 report
     445856363109679822: "open",  # Season 20 report
     445856363109679825: "stadium",  # Season 16 report
+    445856363109679850: "stadium",  # Season 18 report
     445856363109679852: "stadium",  # Season 20 report
     445856363109679912: "preset",
     445856363109679913: "open",

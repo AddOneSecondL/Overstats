@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 import httpx
@@ -10,16 +11,58 @@ from ...constants.rank_queues import (
     QUEUE_LABELS, ROLE_LABELS, normalize_rank_role, queue_mode, rank_card_track, rank_queue_key,
     ranked_queue_guid,
 )
+from ..query_tool import read_query_tool
 from .runtime.summary_perks import guid
 from .season_report_fields import number
 
 STADIUM_RANKS = ("菜鸟", "新秀", "斗士", "精英", "专家", "全明星", "传奇")
 ROLE_FIELDS = ("role_type", "roleType", "role_guid", "roleGuid", "raw_role_type")
+# The archived S18 report lists this role queue alongside confirmed open and Stadium queues.
+REPORT_QUEUE_HINTS = {"445856363109679817": "preset"}
 
 
 def rank_role(row):
     return next((role for field in (*ROLE_FIELDS, "mode_type", "modeType")
                  if (role := normalize_rank_role(row.get(field)))), None)
+
+
+def rank_heroes(row):
+    value = row.get("most_play_hero_guid")
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    values = value if isinstance(value, list) else [value]
+    return list(dict.fromkeys(key for value in values if (key := guid(value)).isdecimal() and key != "0"))
+
+
+def report_queue_mode(row):
+    mode = str(row.get("queue_mode") or "").strip().casefold()
+    raw = str(row.get("mode_type") or "").strip().casefold()
+    if mode in {"", "sport"} and raw and not guid(raw).isdecimal() and (
+        queue_mode(raw) or not normalize_rank_role(raw)
+    ):
+        return raw
+    return mode
+
+
+def has_stadium_rank(row):
+    for key in ("final_rank_level", "max_rank_level"):
+        name = re.sub(r"\d+\s*$", "", str(row.get(key) or "").replace("\u200c", "")).strip()
+        if name in STADIUM_RANKS:
+            return True
+    return False
+
+
+def query_tool_hero_roles():
+    by_guid = {}
+    for hero in read_query_tool().get("heroList") or []:
+        if isinstance(hero, dict) and (role := normalize_rank_role(hero.get("roleType"))) in ROLE_LABELS:
+            for field in ("heroGuid", "guid", "id"):
+                if key := guid(hero.get(field)):
+                    by_guid[key] = role
+    return by_guid
 
 
 def queue_guids(value):
@@ -65,6 +108,17 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
         for queue_id in queue_guids(source):
             candidates.setdefault(queue_id, set()).add(category)
 
+    for row in rank_rows:
+        queue_id = guid(row.get("ruleset_queue_guid"))
+        if queue_id in {"", "0"}:
+            continue
+        mode = report_queue_mode(row)
+        category = queue_mode(mode)
+        if not category and mode in {"", "sport"} and has_stadium_rank(row):
+            category = "stadium"
+        if category:
+            candidates.setdefault(queue_id, set()).add(category)
+
     def matching_tracks(row, role, queue_id):
         count, rate = number(row.get("match_cnt")), number(row.get("win_rate"))
         if count is None or count <= 0 or rate is None:
@@ -78,7 +132,11 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
                 tracks.add((queue, card_role))
         return tracks
 
+    hero_roles = None
     for row in rank_rows:
+        row.pop("queue_source", None)
+        if row.pop("role_source", None) == "heroes":
+            row["role_type"] = "unknown"
         role = rank_role(row)
         raw_role_type = row.get("role_type")
         if str(raw_role_type or "").strip().casefold() not in {"", "unknown"} and normalize_rank_role(raw_role_type) is None:
@@ -89,16 +147,10 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
         unknown_role_id = role is None and (has_role_id or (mode_type != "0" and mode_type_is_guid))
         queue_id = guid(row.get("ruleset_queue_guid"))
         categories = candidates.get(queue_id, set())
-        mode = str(row.get("queue_mode") or "").strip().casefold()
-        if mode in {"", "sport"} and mode_type and not mode_type_is_guid and (
-            queue_mode(mode_type) or not normalize_rank_role(mode_type)
-        ):
-            mode = mode_type
+        mode = report_queue_mode(row)
         generic_mode = mode in {"", "sport"}
         explicit = queue_mode(mode)
         unknown_mode = explicit is None and not generic_mode
-        rank_names = [re.sub(r"\d+\s*$", "", str(row.get(key) or "").replace("\u200c", "")).strip()
-                      for key in ("final_rank_level", "max_rank_level")]
         known_queue = ranked_queue_guid(queue_id)
         zero_mode = str(row.get("mode_type")).strip() == "0"
         totals = matching_tracks(row, role, queue_id)
@@ -108,12 +160,15 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
             categories = {explicit}
         elif not categories and known_queue:
             categories = {known_queue}
-        elif not categories and any(name in STADIUM_RANKS for name in rank_names):
+        elif not categories and has_stadium_rank(row):
             categories = {"stadium"}
         elif not categories and queue_id in {"", "0"} and (role == "open" or (zero_mode and role is None)):
             categories = {"open"}
         elif not categories and not unknown_role_id and can_compare_totals:
             categories = {queue for queue, _ in totals}
+        if not categories and not unknown_mode and queue_id in REPORT_QUEUE_HINTS:
+            categories = {REPORT_QUEUE_HINTS[queue_id]}
+            row["queue_source"] = "report_hint"
         category = next(iter(categories)) if len(categories) == 1 else "unknown"
         if category in {"preset", "stadium"} and not role and not unknown_role_id:
             roles_with_guid = {card_role for queue, card_role, _, card_ids in cards
@@ -122,6 +177,13 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
             roles = (roles_with_guid & roles_with_totals) if roles_with_guid and roles_with_totals else (roles_with_guid or roles_with_totals)
             if len(roles) == 1:
                 role = next(iter(roles))
+            elif not (roles_with_guid and roles_with_totals and not roles) and (heroes := rank_heroes(row)):
+                if hero_roles is None:
+                    hero_roles = query_tool_hero_roles()
+                inferred = {hero_roles.get(hero) for hero in heroes}
+                if None not in inferred and len(inferred) == 1 and (not roles or inferred <= roles):
+                    role = next(iter(inferred))
+                    row["role_source"] = "heroes"
         row["queue_type"] = category
         if category == "unknown":
             row["queue_label"] = "竞技 6V6" if mode == "sportv6" else ROLE_LABELS.get(role, "队列未识别")

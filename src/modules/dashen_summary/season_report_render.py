@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import html
-import json
 import math
 import re
 from io import BytesIO
@@ -20,7 +19,7 @@ from ..dashen_promo import append_dashen_promo
 from .engine import _load_runtime
 from .season_report import HIGHLIGHT_TYPES, RESOURCE_DIR, fmt, mapping, mode_name, rows
 from .season_report_fields import first_value, name_text, number
-from .season_report_ranks import rank_role
+from .season_report_ranks import rank_heroes, rank_role
 from .season_loot import count_value, loot_panel_height, render_loot_panel
 from .runtime.period_activity import hourly_activity
 from .runtime.season_panels import (
@@ -73,17 +72,6 @@ def split_battletag(raw_name, fallback=""):
     if marker and base:
         return base, f"#{tag}"
     return full, ""
-
-
-def rank_heroes(row):
-    value = row.get("most_play_hero_guid")
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            pass
-    values = value if isinstance(value, list) else [value]
-    return list(dict.fromkeys(key for value in values if (key := guid(value)).isdecimal() and key != "0"))
 
 
 def rank_label(info, is_stadium=False):
