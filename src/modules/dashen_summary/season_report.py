@@ -13,7 +13,7 @@ from ..season_config import get_dashen_current_season
 from ..errors import ModuleError
 from .season_report_fields import first_value, name_text, number
 from .season_report_ranks import classify_ranks, enrich_rank_queues, rank_role
-from .runtime.season_panels import build_season_data
+from .runtime.season_panels import build_season_data, season_chart_matches
 from .runtime.summary_perks import guid, hero_choices
 
 RESOURCE_DIR = Path(__file__).resolve().parents[3] / "res"
@@ -227,6 +227,9 @@ def parse_report(payload, role_id=None):
                     raw_value = None
             match["rank"] = pick(raw_value, "rank_name rankName rank_sub_tier rankSubTier rank_score rankScore") or match["rank"]
         if value is not None or any((match["map"], match["hero"], match["rank"], match["begin_ts"])) or match["result"] is not None:
+            match_id = guid(first_value(item.get("matchId"), item.get("match_id")))
+            if match_id not in {"", "0"}:
+                match["match_id"] = match_id
             report["highlights"].append({**match, "match_type": match_type, "metric": metric, "value": value})
     report["highlights"].sort(key=lambda row: -row["match_type"])
     for hero in report["heroes"] + [report["focus"]]:
@@ -293,11 +296,20 @@ async def fetch_report(token, role_id, season=None, *, with_season_statistics=Fa
                 except ModuleError:
                     return
                 if matches:
+                    highlight_ids = {row["match_id"] for row in report["highlights"] if "match_id" in row}
+                    matching_details = {key: match_data(match, role_id) for match in matches
+                                        if (key := guid(match.get("matchId"))) in highlight_ids}
+                    for highlight in report["highlights"]:
+                        for field, value in matching_details.get(highlight.get("match_id"), {}).items():
+                            if highlight.get(field) in (None, "", {}, []) and value not in (None, "", {}, []):
+                                highlight[field] = value
                     summary = runtime.summary
                     report["season_statistics"] = build_season_data(
                         matches, (), summary.gameplay_mode, summary.rank_info_score_to_strength,
                         summary._canonical_hero_guid, hero_catalog=summary.HERO_BY_GUID,
                     )
+                    report["season_chart_matches"] = season_chart_matches(matches)
+                return matches
 
             if own_token:
                 enrichment = []
@@ -311,7 +323,12 @@ async def fetch_report(token, role_id, season=None, *, with_season_statistics=Fa
                     enrichment.append(enrich_identity())
                 if with_season_statistics:
                     enrichment.append(enrich_season_statistics())
-                await asyncio.gather(*enrichment)
+                results = await asyncio.gather(*enrichment)
+                if with_season_statistics:
+                    matches = results[-1]
+                    remaining_ranks = [row for row in report["ranks"] if row["queue_type"] == "unknown"]
+                    if matches and remaining_ranks:
+                        classify_ranks(remaining_ranks, matches=matches)
     except (httpx.HTTPError, ValueError):
         # Never include the authenticated request URL in errors.
         raise ModuleError(error="season_report_unavailable", message="赛季报告暂时无法获取，请稍后重试。", status_code=502) from None

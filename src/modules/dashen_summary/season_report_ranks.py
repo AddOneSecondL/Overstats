@@ -8,15 +8,12 @@ import httpx
 
 from ...constants.rank_queues import (
     QUEUE_LABELS, ROLE_LABELS, normalize_rank_role, queue_mode, rank_card_track, rank_queue_key,
+    ranked_queue_guid,
 )
 from .runtime.summary_perks import guid
 from .season_report_fields import number
 
 STADIUM_RANKS = ("菜鸟", "新秀", "斗士", "精英", "专家", "全明星", "传奇")
-REPORT_QUEUE_GUIDS = {
-    "445856363109679912": "preset",
-    "445856363109679913": "open",
-}
 ROLE_FIELDS = ("role_type", "roleType", "role_guid", "roleGuid", "raw_role_type")
 
 
@@ -102,7 +99,7 @@ def classify_ranks(rank_rows, sport_data=None, stadium_data=None, *, matches=())
         unknown_mode = explicit is None and not generic_mode
         rank_names = [re.sub(r"\d+\s*$", "", str(row.get(key) or "").replace("\u200c", "")).strip()
                       for key in ("final_rank_level", "max_rank_level")]
-        known_queue = REPORT_QUEUE_GUIDS.get(queue_id)
+        known_queue = ranked_queue_guid(queue_id)
         zero_mode = str(row.get("mode_type")).strip() == "0"
         totals = matching_tracks(row, role, queue_id)
         if unknown_mode:

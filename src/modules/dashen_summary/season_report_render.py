@@ -22,6 +22,7 @@ from .season_report import HIGHLIGHT_TYPES, RESOURCE_DIR, fmt, mapping, mode_nam
 from .season_report_fields import first_value, name_text, number
 from .season_report_ranks import rank_role
 from .season_loot import count_value, loot_panel_height, render_loot_panel
+from .runtime.period_activity import hourly_activity
 from .runtime.season_panels import (
     draw_season_heroes, draw_season_panel, season_glow,
     season_hero_columns, season_hero_height, season_panel_height,
@@ -111,12 +112,25 @@ def report_rank_label(value, queue_type=None):
     return rank_name_cn(base) + label[len(base):] if rank_name_to_icon_level(base) else label
 
 
-def has_match_detail(row):
+def has_match_context(row):
     return any(name_text(row.get(key)) for key in ("hero_name", "hero_icon", "map_name")) or any(
         guid(row.get(key)) not in {"", "0"} for key in ("hero", "map")
     ) or any(number(row.get(key)) is not None for key in (
         "kill", "assist", "death", "result", "team_score", "opponent_score", "damage", "cure", "resist_damage",
-    )) or bool(row.get("rank") or row.get("perks"))
+    )) or bool(row.get("perks"))
+
+
+def has_match_detail(row):
+    return has_match_context(row) or bool(row.get("rank"))
+
+
+def has_highlight_card_data(row):
+    return (
+        guid(row.get("hero")) not in {"", "0"}
+        or any(name_text(row.get(key)) for key in ("hero_name", "hero_icon"))
+        or any(number(row.get(key)) is not None for key in ("kill", "assist", "death"))
+        or all(number(row.get(key)) is not None for key in ("team_score", "opponent_score"))
+    )
 
 
 def highlight_value(row, match_rank):
@@ -237,6 +251,18 @@ async def render_report(report, role_id):
         if row.get("value") is not None or has_match_detail(row)
     ]
     season_statistics = report.get("season_statistics")
+    chart_matches = report.get("season_chart_matches") or []
+    weather_matches = [match for match in chart_matches if match["matchRet"] is not None]
+    activity = hourly_activity(chart_matches, {})
+    daily_chart_h, activity_chart_h = 306, 196
+    weather_h = 0
+    if weather_matches:
+        _, _, weeks = s._weather_calendar_range(s._daily_win_stats(weather_matches))
+        weather_h = max(306, 62 + weeks * 42)
+    right_charts_h = (daily_chart_h if weather_matches else 0) + (activity_chart_h if activity["valid"] else 0)
+    if weather_matches and activity["valid"]:
+        right_charts_h += 22
+    charts_h = max(weather_h, right_charts_h)
     season_roster = season_hero_columns(s.HERO_BY_GUID, s._role_label, INNER_W) if season_statistics else []
     roster_h = season_hero_height(season_roster)
     perk_catalog = PerkCatalog(s.OW_CONFIG)
@@ -262,6 +288,16 @@ async def render_report(report, role_id):
 
     def match_hero_icon(row):
         return s._hero_icon_url(guid(row.get("hero"))) or row.get("hero_icon")
+
+    highlight_map_urls = {
+        id(row): url for row in highlights
+        if has_highlight_card_data(row) and (url := s._map_icon_url(map_key(row)))
+    }
+    map_urls = list(dict.fromkeys(highlight_map_urls.values()))
+    map_images = dict(zip(map_urls, await asyncio.gather(*(s._load_summary_image(url) for url in map_urls))))
+
+    def highlight_map(row):
+        return map_images.get(highlight_map_urls.get(id(row)))
 
     def perks_for(row):
         choices = [
@@ -409,15 +445,19 @@ async def render_report(report, role_id):
         focus_extra_h = (focus_box_h + (12 if heroes else 0)) if focus_rows else 0
         add_section("heroes", 78 + heroes_body_h + focus_extra_h)
 
-    hl_cols = 3 if 1 <= len(highlights) <= 3 else 4
+    detailed_highlights = [row for row in highlights if highlight_map(row) is not None]
+    compact_highlights = [row for row in highlights if highlight_map(row) is None]
     hl_rows_data = []
     if highlights:
-        for start in range(0, len(highlights), hl_cols):
-            chunk = highlights[start:start + hl_cols]
+        detail_cols = 3 if len(detailed_highlights) <= 3 else 4
+        for start in range(0, len(detailed_highlights), detail_cols):
+            chunk = detailed_highlights[start:start + detail_cols]
             row_perks = [perks_for(item) for item in chunk]
-            has_perks = any(row_perks)
-            hl_rows_data.append((chunk, row_perks, 290 if has_perks else 248))
-        hl_body_h = sum(rh for _, _, rh in hl_rows_data) + max(0, len(hl_rows_data) - 1) * 14
+            hl_rows_data.append((chunk, row_perks, 290 if any(row_perks) else 248, detail_cols))
+        if compact_highlights:
+            hl_rows_data.append((compact_highlights, [()] * len(compact_highlights),
+                                 94, max(4, len(compact_highlights))))
+        hl_body_h = sum(rh for _, _, rh, _ in hl_rows_data) + max(0, len(hl_rows_data) - 1) * 14
         add_section("highlights", 80 + hl_body_h)
 
     if low:
@@ -442,7 +482,7 @@ async def render_report(report, role_id):
 
     if season_statistics or season_matches is not None or overview_matches is not None or favourite_count is not None:
         stats_h = (
-            (86 + season_panel_height() + (16 + roster_h if roster_h else 0))
+            (86 + season_panel_height() + (16 + roster_h if roster_h else 0) + (32 + charts_h if charts_h else 0))
             if season_statistics else 168
         )
         add_section("statistics", stats_h)
@@ -455,7 +495,7 @@ async def render_report(report, role_id):
     if season_statistics and season_statistics.get("maps"):
         banner_map_guid = str(season_statistics["maps"][0][0])
     if not banner_map_guid:
-        for row in (*highlights, *(report.get("true_matches") or [])):
+        for row in (*detailed_highlights, *(report.get("true_matches") or [])):
             candidate = map_key(row)
             if candidate and candidate != "0":
                 banner_map_guid = candidate
@@ -471,12 +511,11 @@ async def render_report(report, role_id):
     guids.extend(g for r in ranks for g in rank_heroes(r)[:3])
     guids.extend(r.get("hero_guid") for r in low)
     all_perks = []
-    for _, row_perks, _ in hl_rows_data:
+    for _, row_perks, _, _ in hl_rows_data:
         for plist in row_perks:
             all_perks.extend(plist)
-    for row in highlights:
+    for row in detailed_highlights:
         urls.append(match_hero_icon(row))
-        urls.append(s._map_icon_url(map_key(row)))
     urls.extend(s._hero_icon_url(guid(g)) for g in guids if g)
     if all_perks and hasattr(s, "_prefetch_perk_icons"):
         await s._prefetch_perk_icons(all_perks)
@@ -1196,22 +1235,35 @@ async def render_report(report, role_id):
     async def match_tile(row, row_perks, x, y, w, card_h, title, row_has_perks):
         m_type = row.get("match_type")
         accent = highlight_accent(m_type)
+        category = queue_mode(row.get("game_mode"))
+        match_rank = rank_label(mapping(row.get("rank")), category == "stadium")
+        map_asset = highlight_map(row)
+        if map_asset is None:
+            draw.rounded_rectangle((x, y, x + w - 1, y + card_h - 1), radius=RADIUS_TILE,
+                                   fill=C.SURFACE_RAISED, outline=C.HAIRLINE)
+            content_y = y - 3
+            draw.rounded_rectangle((x + 16, content_y + 16, x + 39, content_y + 19), radius=2, fill=accent)
+            text(x + 16, content_y + 25, title, 15, accent, w - 32, bold=True)
+            value = highlight_value(row, match_rank)
+            value_x = x + 16
+            if m_type == 8 and match_rank:
+                badge(match_rank, value_x, content_y + 50, 30, category)
+                value_x += 36
+            max_size, min_size = (24, 14) if m_type == 5 else (30, 19)
+            fit_text(value_x, content_y + 52, value, x + w - 16 - value_x, max_size, min_size, C.INK, bold=True)
+            return
         tile_img = Image.new("RGBA", (w, card_h), C.SURFACE_RAISED)
 
         map_guid = map_key(row)
-        map_asset = await s._load_summary_image(s._map_icon_url(map_guid))
         banner_h = 108
-        if map_asset is not None:
-            cover = s._cover_fit(map_asset.convert("RGBA"), (w, banner_h))
-            if C.TILE_COVER_TINT:
-                cover = Image.alpha_composite(cover, Image.new("RGBA", (w, banner_h), C.TILE_COVER_TINT))
-            cover = Image.alpha_composite(cover, vertical_scrim((w, banner_h), 12, 248, C.SURFACE_RAISED[:3]))
-            tile_img.paste(cover, (0, 0))
+        cover = s._cover_fit(map_asset.convert("RGBA"), (w, banner_h))
+        if C.TILE_COVER_TINT:
+            cover = Image.alpha_composite(cover, Image.new("RGBA", (w, banner_h), C.TILE_COVER_TINT))
+        cover = Image.alpha_composite(cover, vertical_scrim((w, banner_h), 12, 248, C.SURFACE_RAISED[:3]))
+        tile_img.paste(cover, (0, 0))
         canvas.paste(tile_img, (x, y), s._rounded_mask((w, card_h), RADIUS_TILE))
         draw.rounded_rectangle((x, y, x + w - 1, y + card_h - 1), radius=RADIUS_TILE, outline=C.HAIRLINE, width=1)
 
-        category = queue_mode(row.get("game_mode"))
-        match_rank = rank_label(mapping(row.get("rank")), category == "stadium")
         if match_rank and m_type != 8:
             rk_font = s._load_font(14, bold=True)
             rk_txt = s._truncate_to_width(draw, match_rank, rk_font, 86)
@@ -1303,11 +1355,15 @@ async def render_report(report, role_id):
 
     if "highlights" in sections:
         y, h = sections["highlights"]
-        card(PAGE_L, y, CARD_W, h, "单场高光", subtitle=f"本赛季 {len(highlights)} 项标志性对局时刻")
+        summary_only = len(compact_highlights)
+        subtitle = f"本赛季 {len(highlights)} 项高光"
+        if summary_only:
+            subtitle += f" · {summary_only} 项仅有统计值"
+        card(PAGE_L, y, CARD_W, h, "单场高光", subtitle=subtitle)
         hl_gap = 14
-        tile_w = (INNER_W - hl_gap * (hl_cols - 1)) // hl_cols
         ry_cursor = y + 68
-        for chunk, row_perks, rh in hl_rows_data:
+        for chunk, row_perks, rh, cols in hl_rows_data:
+            tile_w = (INNER_W - hl_gap * (cols - 1)) // cols
             has_perks = any(row_perks)
             for j, (row, plist) in enumerate(zip(chunk, row_perks)):
                 title = HIGHLIGHT_TYPES.get(row.get("match_type"), ("对局高光",))[0]
@@ -1507,6 +1563,22 @@ async def render_report(report, role_id):
                     season_statistics["played_heroes"], INNER_L, top + season_panel_height() + 14,
                     INNER_W, s._load_font, C,
                 )
+            if charts_h:
+                chart_y = top + season_panel_height() + (16 + roster_h if roster_h else 0) + 32
+                draw.line((INNER_L, chart_y - 17, INNER_R, chart_y - 17), fill=C.HAIRLINE, width=1)
+                charts_x, charts_w = INNER_L, INNER_W
+                if weather_matches:
+                    calendar_w = 620
+                    charts_x = INNER_L + calendar_w + 36
+                    charts_w = INNER_R - charts_x
+                    s._draw_period_weather_calendar(draw, weather_matches, INNER_L, chart_y, calendar_w, weather_h)
+                    draw.line((charts_x - 18, chart_y, charts_x - 18, chart_y + charts_h), fill=C.HAIRLINE, width=1)
+                    s._draw_daily_results(draw, weather_matches, charts_x, chart_y, charts_w,
+                                          daily_chart_h if activity["valid"] else charts_h)
+                    chart_y += daily_chart_h + 22
+                if activity["valid"]:
+                    s._draw_activity_chart(draw, activity, charts_x, chart_y, charts_w, activity_chart_h,
+                                           caption="赛季累计")
         else:
             text(INNER_L, top + 2, "赛季总场次", 14, C.MUTED, 158)
             fit_text(INNER_L, top + 24, fmt(total_matches), 158, 30, 20, C.INFO, bold=True)

@@ -7,6 +7,15 @@ ROLE_GUIDS = {
     972777519512029262: "dps",
     972777519512029265: "healer",
 }
+RANKED_QUEUE_GUIDS = {
+    445856363109679818: "open",  # Season 18 report
+    445856363109679821: "preset",  # Season 20 report
+    445856363109679822: "open",  # Season 20 report
+    445856363109679825: "stadium",  # Season 16 report
+    445856363109679852: "stadium",  # Season 20 report
+    445856363109679912: "preset",
+    445856363109679913: "open",
+}
 ROLE_ALIASES = {label: role for role, label in ROLE_LABELS.items()}
 ROLE_ALIASES.update({"damage": "dps", "support": "healer", "坦克": "tank"})
 QUEUE_MODES = {
@@ -22,6 +31,14 @@ RANK_QUEUE_ORDER = (
 
 def queue_mode(value):
     return QUEUE_MODES.get(str(value or "").strip().casefold())
+
+
+def ranked_queue_guid(value):
+    raw = str(value or "").strip().casefold()
+    try:
+        return RANKED_QUEUE_GUIDS.get(int(raw, 16 if raw.startswith("0x") else 10))
+    except ValueError:
+        return None
 
 
 def normalize_rank_role(value):

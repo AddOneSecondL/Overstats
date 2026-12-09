@@ -147,9 +147,10 @@ def stadium_rank(label: Any) -> tuple[int, str]:
     names = ("菜鸟", "新秀", "斗士", "精英", "专家", "全明星", "传奇")
     english = ("Bronze", "Silver", "Gold", "Platinum", "Diamond", "Master", "Grandmaster")
     base = re.sub(r"\d+\s*$", "", value).strip()
+    canonical = canonical_rank_name(base)
     for level, (cn, en) in enumerate(zip(names, english), 1):
-        if base.casefold() in {cn, en.casefold()}:
-            return level, value.replace(base, cn, 1)
+        if base == cn or canonical == en:
+            return level, cn + value[len(base):].lstrip()
     return 0, value or "—"
 
 

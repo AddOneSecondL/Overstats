@@ -5,6 +5,11 @@ import math
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pypinyin import lazy_pinyin
 
+if __package__:
+    from ....constants.rank_queues import ROLE_LABELS, normalize_rank_role, ranked_queue_guid
+else:
+    from src.constants.rank_queues import ROLE_LABELS, normalize_rank_role, ranked_queue_guid
+
 try:
     from ...map_modes import draw_map_mode_icon
     from .summary_style import RADIUS_CHIP, RADIUS_TILE, mix, tinted, with_alpha
@@ -23,14 +28,35 @@ def number(value):
 
 
 MATCH_MODE_LABELS = {
-    "leisure": "快速", "leisurepreset": "快速", "leisureopen": "快速开放", "leisurev6": "快速6V6",
-    "sport": "竞技", "sportpreset": "竞技预设", "sportopen": "竞技开放", "sportv6": "竞技6V6",
+    "leisure": "快速", "leisurepreset": "快速", "leisureopen": "快速开放",
+    "leisurev6": "快速6V6", "leisure6v6": "快速6V6",
+    "sport": "竞技", "sportpreset": "竞技预设", "sportopen": "竞技开放",
+    "sportv6": "竞技6V6", "sport6v6": "竞技6V6",
     "quickfight": "角斗快速", "leisurefight": "角斗快速", "sportfight": "角斗竞技",
+    "sportopenv6": "竞技6V6开放", "sportv6open": "竞技6V6开放",
+    "sportopen6v6": "竞技6V6开放", "sport6v6open": "竞技6V6开放",
+    "leisureopenv6": "快速6V6开放", "leisurev6open": "快速6V6开放",
+    "leisureopen6v6": "快速6V6开放", "leisure6v6open": "快速6V6开放",
 }
+UNSCOPED_OPEN_MODES = {"open", "openqueue", "开放", "开放职责"}
+RANKED_MODE_LABELS = {"open": "竞技开放", "preset": "竞技预设", "stadium": "角斗竞技"}
 
 
 def mode_label(match):
-    return MATCH_MODE_LABELS.get(str(match.get("gameMode") or "").strip().casefold(), "模式未识别")
+    raw = str(match.get("gameMode") or match.get("game_mode") or "").strip().casefold()
+    scope = str(match.get("_seasonSummaryMode") or "").strip().casefold()
+    queue = ranked_queue_guid(match.get("rulesetQueueGuid") or match.get("ruleset_queue_guid"))
+    if raw in {"sportv6", "sport6v6"} and queue == "open":
+        return "竞技6V6开放"
+    if raw in MATCH_MODE_LABELS and raw not in {"sport", "leisure"}:
+        return MATCH_MODE_LABELS[raw]
+    if queue and (raw in {"", "sport"} or (queue == "open" and raw in UNSCOPED_OPEN_MODES)):
+        return RANKED_MODE_LABELS[queue]
+    if raw in UNSCOPED_OPEN_MODES:
+        if str(match.get("instanceType") or "").strip().upper() == "IT_RANKED":
+            return "竞技开放"
+        return {"sport": "竞技开放", "leisure": "快速开放"}.get(scope, "开放职责")
+    return MATCH_MODE_LABELS.get(raw or scope, "模式未识别")
 
 
 def competitive(match):
@@ -79,7 +105,8 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
         ts = number(m.get("beginTs"))
         if score is None or not ts or ts <= 0:
             continue
-        queue = "开放" if "open" in str(m.get("gameMode")).lower() else {"tank":"重装", "dps":"输出", "damage":"输出", "healer":"支援", "support":"支援"}.get(str(m.get("roleType")), "未分类")
+        role = normalize_rank_role(m.get("roleType"))
+        queue = "开放" if mode_label(m) == "竞技开放" else ROLE_LABELS.get(role, "未分类")
         trends[queue].append((ts, score))
         rank_results[queue].append(m.get("matchRet"))
     period_ts = [ts for ts in (number(m.get("beginTs")) for m in period) if ts and ts > 0]
@@ -90,6 +117,28 @@ def build_season_data(matches, period, map_mode, rank_score, canonical=lambda x:
             "show_trend":any(competitive(m) for m in period), "trends":dict(trends),
             "estimated_trends":{q: estimate_rank_progress(v, rank_results[q]) for q, v in trends.items()},
             "period_start":min(period_ts) if period_ts else None, "period_end":max(period_ts) if period_ts else None}
+
+
+def season_chart_matches(matches):
+    """Keep the match-list fields used by the season weather and activity charts."""
+    rows = {}
+    for match in matches:
+        key = str(match.get("matchId") or "")
+        timestamp = number(match.get("beginTs"))
+        if not key or key in rows or not timestamp or timestamp < 10**11:
+            continue
+        try:
+            datetime.datetime.fromtimestamp(timestamp / 1000)
+        except (OverflowError, OSError, ValueError):
+            continue
+        result = number(match.get("matchRet"))
+        rows[key] = {
+            "matchId": key,
+            "beginTs": timestamp,
+            "matchRet": result if result in {-1, 0, 1} else None,
+            "gameTimeSec": number(match.get("gameTimeSec")),
+        }
+    return list(rows.values())
 
 
 # ---------------------------------------------------------------- highlights

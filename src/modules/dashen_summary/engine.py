@@ -401,6 +401,7 @@ async def _fetch_weather_season_matches(
                         continue
                     seen.add(key)
                     item["_dashenSeason"] = logical_season
+                    item["_seasonSummaryMode"] = mode
                     if fight:
                         item["gameMode"] = mode
                         item["_summaryFightOnly"] = True
