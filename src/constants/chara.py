@@ -56,7 +56,7 @@ CHARA_NAME = {
     "死怨": ["shion", "Shion", "shion", "SHION", "死怨"],
     "D.Mon": ["d.mon","D.Mon","d.mon","D.MON","D.Mon"],
     "血律": ["doctrine","Doctrine","doctrine","DOCTRINE","血律","吸血鬼"],
-    "哈德逊": ["hudson", "Hudson", "hudson", "HUDSON", "哈德逊", "哈德遜", "哈德森"],
+    "哈德逊": ["hudson", "Hudson", "hudson", "HUDSON", "哈德逊", "哈德遜", "哈德森","g7人","机器人","G7人"],
 }
 
 RANK_DIST = {

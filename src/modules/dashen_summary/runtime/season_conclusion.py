@@ -49,7 +49,7 @@ from .summary_style import (
     RADIUS_CARD,
     RADIUS_CHIP,
     RADIUS_TILE,
-    enable_mercy_theme,
+    enable_summary_theme,
     horizontal_gradient,
     horizontal_scrim,
     sticker_outline as _sticker_outline,
@@ -4286,6 +4286,8 @@ async def _render_period_image(
     quick_dist_data=None,
     match_awards=None,
     render_stage_log=None,
+    *,
+    theme="auto",
 ):
     def _render_step(stage, extra=None):
         if not render_stage_log:
@@ -4323,9 +4325,11 @@ async def _render_period_image(
         for match, detail in detail_pairs
         if (key := _award_key({"match": match})) in period_keys
     ]
-    mercy_theme = _mercy_only_period(visual_title_text, period_keys, period_players)
-    if mercy_theme:
-        enable_mercy_theme()
+    if theme == "auto" and _mercy_only_period(visual_title_text, period_keys, period_players):
+        theme = "mercy"
+    if theme != "auto":
+        enable_summary_theme(theme)
+    mercy_theme = theme == "mercy"
     champion = _build_champion_squad(matches, detail_pairs, resolved_target) if visual_title_text == "今日总结" else None
     champion_height = 0
     if champion:

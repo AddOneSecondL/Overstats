@@ -345,6 +345,7 @@ MERCY_NIGHT = SimpleNamespace(**{
 })
 
 THEMES = {NIGHT.NAME: NIGHT, DAY.NAME: DAY}
+SUMMARY_THEME_VARIANTS = {"mercy": {DAY.NAME: MERCY_DAY, NIGHT.NAME: MERCY_NIGHT}}
 _ACTIVE_THEME = ContextVar("summary_theme", default=NIGHT)
 
 
@@ -358,8 +359,8 @@ class _ActiveTheme:
 C = _ActiveTheme()
 
 
-def enable_mercy_theme():
-    _ACTIVE_THEME.set(MERCY_DAY if C.NAME == "day" else MERCY_NIGHT)
+def enable_summary_theme(theme):
+    _ACTIVE_THEME.set(SUMMARY_THEME_VARIANTS[theme][C.NAME])
 
 
 def _local_tz():

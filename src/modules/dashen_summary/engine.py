@@ -506,6 +506,8 @@ async def _build_image_base64(
     title_text: str,
     all_matches: List[Dict[str, Any]],
     timer: StageTimer,
+    *,
+    theme: str,
 ) -> str:
     customer_token = resolved_target["customer_token"]
     timer.mark("REQUEST_READY", f"title={title_text}; match_count={len(matches)}; all_match_count={len(all_matches or [])}")
@@ -524,6 +526,7 @@ async def _build_image_base64(
         all_matches=all_matches,
         match_awards=match_awards,
         render_stage_log=lambda stage, extra=None: timer.mark(f"RENDER_{stage}", extra),
+        theme=theme,
     )
     timer.mark("RENDER_DONE")
     image_b64 = runtime.summary._summary_png_b64(image)
@@ -599,7 +602,10 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
 
         weather_matches = await _get_weather_matches(runtime, customer_token, include_previous, all_raw_matches)
         timer.mark("WEATHER_MATCH_LIST_FETCHED", f"weather_count={len(weather_matches)}; fallback_count={len(all_raw_matches)}")
-        image_b64 = await _build_image_base64(runtime, resolved, period_matches, title_text, weather_matches, timer)
+        image_b64 = await _build_image_base64(
+            runtime, resolved, period_matches, title_text, weather_matches, timer,
+            theme=getattr(query, "theme", "auto"),
+        )
 
     return {
         "ok": True,

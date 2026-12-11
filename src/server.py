@@ -1617,6 +1617,7 @@ class OverstatsCoreService:
                 bnet_id=bnet_id,
                 full_id=full_id,
                 scope=scope,
+                theme=str(payload.get("theme", "auto")),
             )
         )
         resolved = result.resolved_bnet
@@ -1659,6 +1660,7 @@ class OverstatsCoreService:
                 bnet_id=bnet_id,
                 full_id=full_id,
                 scope=scope,
+                theme=str(payload.get("theme", "auto")),
             )
         )
         return result.image_bytes, result.image_media_type

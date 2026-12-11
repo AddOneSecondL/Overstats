@@ -46,6 +46,7 @@ class DashenSummaryQuery:
     full_id: str = ""
     icon_url: str = ""
     scope: str = "today"
+    theme: str = "auto"
 
 
 @dataclass(frozen=True)

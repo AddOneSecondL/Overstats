@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional
 
 try:
@@ -11,6 +11,7 @@ except ModuleNotFoundError:
     from src.modules.bnet_search import BnetSearchModule, BnetSearchResult, bnet_search_module
 
 from .requests import DashenSummaryQuery, DashenSummaryRequests, decode_summary_image_base64
+from .runtime.summary_style import SUMMARY_THEME_VARIANTS
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,15 @@ class DashenSummaryModule:
         self.search_module = search_module or bnet_search_module
 
     async def query_summary(self, query: DashenSummaryQuery) -> DashenSummaryOutput:
+        theme = query.theme.strip().lower()
+        if theme != "auto" and theme not in SUMMARY_THEME_VARIANTS:
+            raise ModuleError(
+                error="invalid_summary_theme",
+                message=f"Unsupported summary theme: {theme}",
+                status_code=400,
+                details={"supported_themes": ["auto", *SUMMARY_THEME_VARIANTS]},
+            )
+        query = replace(query, theme=theme)
         query, resolved_bnet = await self._resolve_query(query)
         worker_result = await self.requests.render_summary(query)
         image_bytes, image_media_type = decode_summary_image_base64(worker_result.image_base64)
@@ -63,13 +73,7 @@ class DashenSummaryModule:
     async def _resolve_query(self, query: DashenSummaryQuery) -> tuple[DashenSummaryQuery, Optional[BnetSearchResult]]:
         if query.customer_token:
             resolved_full_id = str(query.full_id or query.bnet_id).strip()
-            return DashenSummaryQuery(
-                customer_token=query.customer_token,
-                bnet_id=query.bnet_id,
-                full_id=resolved_full_id,
-                icon_url=query.icon_url,
-                scope=query.scope,
-            ), None
+            return replace(query, full_id=resolved_full_id), None
 
         lookup_text = str(query.bnet_id or query.full_id or "").strip()
         if not lookup_text:
@@ -105,12 +109,12 @@ class DashenSummaryModule:
                 },
             )
 
-        resolved_query = DashenSummaryQuery(
+        resolved_query = replace(
+            query,
             customer_token=customer_token,
             bnet_id=search_output.result.bnet_id or lookup_text,
             full_id=search_output.result.full_id or lookup_text,
             icon_url=search_output.result.icon_url,
-            scope=query.scope,
         )
         return resolved_query, search_output.result
 
