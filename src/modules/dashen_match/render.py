@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from ..map_modes import draw_map_mode_icon
 
 from ..subroles import draw_subrole_badge, get_subrole
@@ -2371,7 +2372,7 @@ def _load_ow_config() -> Dict[str, Any]:
     try:
         return load_query_tool()
     except Exception as exc:
-        print(f"[overstats] failed to load query_tool config: {exc}")
+        logging.getLogger("overstats").error("failed to load query_tool config", exc_info=exc, extra={"file_only": True})
         return {}
 
 

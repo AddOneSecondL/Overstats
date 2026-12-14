@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from collections import deque
 from contextlib import asynccontextmanager
@@ -172,7 +173,7 @@ HTTP_LIMITS = httpx.Limits(
 
 INTERNATIONAL_PROXY = CLIENT_CONFIG.international_proxy
 NETEASE_PROXIES = CLIENT_CONFIG.netease_proxies
-REQUEST_LOG_ENABLED = os.getenv("OVERSTATS_DASHEN_LOG_REQUESTS", "1").strip().lower() not in {"0", "false", "no", "off"}
+REQUEST_LOG_ENABLED = os.getenv("OVERSTATS_DASHEN_LOG_REQUESTS", "0").strip().lower() not in {"0", "false", "no", "off"}
 REQUEST_LOG_WINDOW_SECONDS = max(
     0.2,
     float(os.getenv("OVERSTATS_DASHEN_LOG_WINDOW_SECONDS", "1.0") or "1.0"),
@@ -273,11 +274,7 @@ class DashenCredentialPool:
         cooldown_until = now + self._cooldown_seconds
         with self._lock:
             self._cooldowns[credential.name] = cooldown_until
-        print(
-            "[overstats] dashen credential cooled down "
-            f"account={credential.name} role_id={credential.role_id} "
-            f"cooldown_seconds={int(self._cooldown_seconds)} reason={reason}"
-        )
+        logging.getLogger("overstats").warning("Dashen credential cooling down for %s s", int(self._cooldown_seconds))
 
 
 def _authenticated_headers(
@@ -686,13 +683,10 @@ class SafeClient:
         slot_kind: str,
         log_context: Optional[str],
     ) -> None:
-        cur_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        context_suffix = f" {log_context}" if log_context else ""
-        print(
-            f"[{cur_time}] [{method} Error] "
-            f"route={route.label} slot={slot_kind} attempt={attempt} cost_ms={cost_ms} "
-            f"retry={will_retry} active={self._active_count()}"
-            f"{context_suffix} URL: {_request_log_url(url)} | Error: {type(exc).__name__}({exc})"
+        logging.getLogger("overstats").error(
+            "Upstream %s %s | %s  attempt=%s  %s ms  retry=%s",
+            method, _request_log_url(url), route.label, attempt, cost_ms, will_retry,
+            exc_info=exc, extra={"file_only": True},
         )
 
     def _log_request_start(
@@ -708,15 +702,7 @@ class SafeClient:
         if not REQUEST_LOG_ENABLED:
             return
         now = time.monotonic()
-        start_rps = _record_request_window_sample(_request_started_timestamps, now)
-        cur_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        context_suffix = f" {log_context}" if log_context else ""
-        print(
-            f"[{cur_time}] [{method} Start] "
-            f"id={request_id} route={route.label} slot={slot_kind} attempt={attempt} "
-            f"active={self._active_count()} start_rps={start_rps}/{REQUEST_LOG_WINDOW_SECONDS:.1f}s"
-            f"{context_suffix} URL: {_request_log_url(url)}"
-        )
+        _record_request_window_sample(_request_started_timestamps, now)
 
     def _log_request_success(
         self,
@@ -730,23 +716,20 @@ class SafeClient:
         slot_kind: str,
         log_context: Optional[str],
     ) -> None:
+        logger = logging.getLogger("overstats")
+        if response.status_code >= 400:
+            logger.error("Upstream %s %s %s | %s  attempt=%s  %s ms",
+                         response.status_code, method, _request_log_url(url), route.label,
+                         attempt, cost_ms, extra={"file_only": True})
+            return
         if not REQUEST_LOG_ENABLED:
             return
         now = time.monotonic()
-        done_rps = _record_request_window_sample(_request_finished_timestamps, now)
-        start_rps = _current_request_window_count(_request_started_timestamps, now)
-        cur_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        context_suffix = f" {log_context}" if log_context else ""
-        reason_suffix = ""
-        if response.status_code != 200:
-            reason_suffix = f" reason={json.dumps(_response_failure_reason(response), ensure_ascii=False)}"
-        print(
-            f"[{cur_time}] [{method} Done] "
-            f"id={request_id} route={route.label} slot={slot_kind} attempt={attempt} status={response.status_code} "
-            f"cost_ms={cost_ms} active={self._active_count()} "
-            f"start_rps={start_rps}/{REQUEST_LOG_WINDOW_SECONDS:.1f}s done_rps={done_rps}/{REQUEST_LOG_WINDOW_SECONDS:.1f}s"
-            f"{context_suffix}{reason_suffix} URL: {_request_log_url(str(response.url))}"
-        )
+        done = _record_request_window_sample(_request_finished_timestamps, now)
+        started = _current_request_window_count(_request_started_timestamps, now)
+        logger.info("Upstream %s %s %s | %s ms  active=%s  started/done=%s/%s in %ss",
+                    response.status_code, method, _request_log_url(url), cost_ms,
+                    self._active_count(), started, done, REQUEST_LOG_WINDOW_SECONDS)
 
     async def _request_with_retry(
         self,
@@ -941,7 +924,7 @@ class DashenAPIClient:
         try:
             await recorder.enqueue(url, "upstream", success)
         except Exception as exc:
-            print(f"[overstats] failed to record upstream request metric url={url}: {exc}")
+            logging.getLogger("overstats").error("failed to record upstream request metric", exc_info=exc, extra={"file_only": True})
 
     async def _record_player_identity_payload(self, url: str, payload: Any) -> None:
         # Player identity collection has been retired.
@@ -952,7 +935,7 @@ class DashenAPIClient:
             try:
                 await self.match_detail_recorder.enqueue(url, payload)
             except Exception as exc:
-                print(f"[overstats] anonymous statistics enqueue failed: {type(exc).__name__}")
+                logging.getLogger("overstats").error("Anonymous statistics enqueue failed: %s", type(exc).__name__, extra={"file_only": True})
 
     async def request_json(
         self,

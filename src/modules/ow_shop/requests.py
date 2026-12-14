@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -217,7 +218,7 @@ class OWShopRequests:
             failures = await asyncio.gather(*(run(image_url) for image_url in normalized_urls), return_exceptions=True)
             for image_url, failure in zip(normalized_urls, failures):
                 if isinstance(failure, Exception):
-                    print(f"[overstats] ow_shop image cache failed: url={image_url} error={type(failure).__name__}: {failure}")
+                    logging.getLogger("overstats").error("ow_shop image cache failed:", exc_info=failure, extra={"file_only": True})
 
         return results
 

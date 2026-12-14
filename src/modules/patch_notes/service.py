@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from dataclasses import dataclass, field
 import datetime as dt
@@ -95,7 +96,7 @@ class PatchNotesModule:
                 try:
                     candidate, translated = await self.requests.translate_patch_candidate(original)
                 except Exception as exc:
-                    print(f"[overstats] patch_notes translation failed: {type(exc).__name__}")
+                    logging.getLogger("overstats").error("patch_notes translation failed", exc_info=exc, extra={"file_only": True})
             snapshot = {
                 "cache_version": PATCH_TRANSLATION_CACHE_VERSION,
                 "candidate": serialize_patch_candidate(candidate), "translated": translated,
@@ -169,7 +170,7 @@ class PatchNotesModule:
             selected_page = reader["pages"][page - 1]
             payload = dict(candidate, _reader_page=selected_page, _reader_meta=meta)
             image = await self._render_cached(payload, stable_id)
-        print(f"[overstats] patch_reader total={time.perf_counter() - start:.3f}s view={reader['view']} page={page}")
+        logging.getLogger("overstats").debug(f"[overstats] patch_reader total={time.perf_counter() - start:.3f}s view={reader['view']} page={page}")
         return PatchNotesOutput(
             requested_kind=kind, selected_kind=snapshot.get("selected_kind", kind),
             source=candidate.get("source", ""), source_name=candidate.get("source_name", ""),
@@ -204,12 +205,12 @@ class PatchNotesModule:
             try:
                 image = await asyncio.to_thread(self.renderer, candidate, summary_text="", asset_paths=assets)
             except Exception as exc:
-                print(f"[overstats] patch_reader render fallback: {type(exc).__name__}")
+                logging.getLogger("overstats").error("patch_reader render fallback", exc_info=exc, extra={"file_only": True})
                 image = await asyncio.to_thread(self.fallback_renderer, candidate, summary_text="")
             # Missing remote images should be retried on the next request, not frozen forever.
             if all(url in assets for url in page_assets(candidate["_reader_page"])):
                 self._write_bytes_atomic(path, image.content)
-            print(f"[overstats] patch_reader assets={asset_seconds:.3f}s draw_encode={time.perf_counter() - t:.3f}s")
+            logging.getLogger("overstats").debug(f"[overstats] patch_reader assets={asset_seconds:.3f}s draw_encode={time.perf_counter() - t:.3f}s")
             return image
 
     def _write_json_atomic(self, path: Path, payload: Dict[str, Any]) -> None:

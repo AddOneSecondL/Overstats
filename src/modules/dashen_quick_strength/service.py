@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Sequence
 
@@ -303,7 +304,7 @@ class DashenQuickStrengthModule:
             try:
                 payload = await self.requests.api_client.query_card(customer_token)
             except Exception as exc:
-                print(f"[overstats] failed to fetch quick-strength profile card: {exc}")
+                logging.getLogger("overstats").error("failed to fetch quick-strength profile card", exc_info=exc, extra={"file_only": True})
                 payload = {}
 
         risk_status = parse_risk_status(payload)
@@ -315,7 +316,7 @@ class DashenQuickStrengthModule:
         try:
             avatar_bytes = await self.requests.api_client.get_icon(icon_url)
         except Exception as exc:
-            print(f"[overstats] failed to fetch quick-strength avatar: {exc}")
+            logging.getLogger("overstats").error("failed to fetch quick-strength avatar", exc_info=exc, extra={"file_only": True})
             avatar_bytes = None
         return avatar_bytes, risk_status
 
@@ -323,7 +324,7 @@ class DashenQuickStrengthModule:
         try:
             return load_query_tool()
         except Exception as exc:
-            print(f"[overstats] failed to load query_tool config for quick strength: {exc}")
+            logging.getLogger("overstats").error("failed to load query_tool config for quick strength", exc_info=exc, extra={"file_only": True})
             return {}
 
 

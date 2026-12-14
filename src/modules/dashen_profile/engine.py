@@ -142,11 +142,99 @@ def _safe_float(value: Any) -> float:
         return 0.0
 
 
+def _select_stats_summary(payload_data: Dict[str, Any]) -> Dict[str, Any]:
+    for key in ("presetsSummaryData", "v6SummaryData", "openSummaryData"):
+        summary = payload_data.get(key)
+        if not isinstance(summary, dict):
+            continue
+        # Normalization fills missing summaries with zeros. Server averages
+        # alone do not indicate that this player played the mode.
+        fields = ("matchSum",) if summary.get("matchSum") is not None else (
+            "aveKill", "aveHeroDamage", "aveCure", "aveResistDamage", "aveDeath",
+        )
+        for field in fields:
+            try:
+                if float(summary.get(field) or 0) > 0:
+                    return summary
+            except (TypeError, ValueError):
+                continue
+    return {}
+
+
+def _has_panel_stats(data: Dict[str, Any], *, quick_mode: bool) -> bool:
+    if _select_stats_summary(data):
+        return True
+    recent = data.get("recentMatchCount")
+    if isinstance(recent, dict) and any(
+        _safe_float(recent.get(k)) > 0
+        for k in ("aveKill", "aveDamage", "aveCure", "aveResistDamage", "aveDeath")
+    ):
+        return True
+    return bool(_resolve_hero_payload_rows(data, quick_mode=quick_mode)[1])
+
+
 def _safe_begin_ts(match: Dict[str, Any]) -> int:
     try:
         return int((match or {}).get("beginTs") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _latest_standard_match(data: Dict[str, Any]) -> tuple[int, str]:
+    latest = (0, "")
+    for key in ("matchList", "recentMatchList"):
+        for match in _list_dicts(data.get(key)):
+            ts = _safe_begin_ts(match)
+            mode = str(match.get("gameMode") or "").lower()
+            if ts <= latest[0] or "fight" in mode or "stadium" in mode:
+                continue
+            if "v6" in mode:
+                group = "v6"
+            elif "open" in mode:
+                group = "open"
+            elif "preset" in mode:
+                group = "presets"
+            else:
+                group = "open" if match.get("instanceType") == "IT_RULESET" else "presets"
+            latest = (ts, group)
+    return latest
+
+
+def _select_profile_mode(leisure: Dict[str, Any], sport: Dict[str, Any], mode: str) -> tuple[bool, Dict[str, Any]]:
+    quick_ts, quick_group = _latest_standard_match(leisure)
+    comp_ts, comp_group = _latest_standard_match(sport)
+    mode = (mode or "auto").lower()
+    quick = mode == "quick" or (mode != "competitive" and quick_ts >= comp_ts)
+    if mode != "competitive" and not _has_panel_stats(leisure if quick else sport, quick_mode=quick):
+        if _has_panel_stats(sport if quick else leisure, quick_mode=not quick):
+            quick = not quick
+    data = leisure if quick else sport
+    group = quick_group if quick else comp_group
+    if not group:
+        return quick, data
+
+    # Scope season totals and heroes together without altering the API response.
+    groups = {
+        "presets": ("presetsSummaryData", "presetsHeroUseSummaryList", "presetsHeroList", "presetsyList"),
+        "open": ("openSummaryData", "openHeroUseSummaryList", "openHeroList"),
+        "v6": ("v6SummaryData", "v6HeroUseSummaryList"),
+    }
+    scoped = data.copy()
+    for name, keys in groups.items():
+        if name != group:
+            for key in keys:
+                scoped.pop(key, None)
+    if group != "presets":
+        # Some responses split 6v6 heroes and totals across v6 and open.
+        alternate = groups["v6" if group == "open" else "open"]
+        if not _select_stats_summary(scoped):
+            scoped[alternate[0]] = data.get(alternate[0])
+        if not _resolve_hero_payload_rows(scoped, quick_mode=quick)[1]:
+            for key in alternate[1:]:
+                scoped[key] = data.get(key)
+    if _select_stats_summary(scoped) or _resolve_hero_payload_rows(scoped, quick_mode=quick)[1]:
+        return quick, scoped
+    return quick, data
 
 
 def _local_datetime_to_ts_ms(value: dt.datetime) -> int:
@@ -322,14 +410,13 @@ class DashenProfileEngine:
         *,
         resolved_name: str = "",
         avatar_bytes: Optional[bytes] = None,
-        render_mode: str = "quick",
+        render_mode: str = "auto",
     ) -> ProfileRenderContext:
         card_data = _payload_data(bundle.profile_card)
         sport_data = _payload_data(bundle.sport)
         leisure_data = _payload_data(bundle.leisure)
         logical_season = int(bundle.logical_season or get_live_dashen_season())
-        quick_mode = str(render_mode or "quick").lower() != "competitive"
-        selected_payload = leisure_data if quick_mode else sport_data
+        quick_mode, selected_payload = _select_profile_mode(leisure_data, sport_data, render_mode)
 
         tasks: list[Awaitable[Any]] = [
             self._build_recent_match_pool(

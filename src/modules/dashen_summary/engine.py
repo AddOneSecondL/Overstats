@@ -197,6 +197,7 @@ async def _ensure_target_icon_url(resolved_target: Dict[str, Any]) -> Dict[str, 
     if not isinstance(data, dict):
         return resolved_target
 
+    resolved_target["appreciation_level"] = data.get("level")
     risk_status = parse_risk_status(data)
     resolved_target["risk_status"] = risk_status.to_dict() if risk_status else None
 

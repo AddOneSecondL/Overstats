@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
@@ -422,9 +423,9 @@ async def ensure_season_banners(seasons):
                     banner.save(temporary, format="PNG")
                     temporary.replace(path)
                 except (httpx.HTTPError, OSError, ValueError):
-                    continue
+                    logging.getLogger("overstats").exception("Season %s banner download failed", season, extra={"file_only": True})
     except (httpx.HTTPError, OSError, ValueError):
-        return
+        logging.getLogger("overstats").exception("Season news fetch failed", extra={"file_only": True})
 
 
 def _paste_season_banner(rect: Any, season: int) -> None:
@@ -577,7 +578,7 @@ def _load_ow_config() -> Dict[str, Any]:
     try:
         return load_query_tool()
     except Exception as exc:
-        print(f"[overstats] failed to load query_tool config for rank history render: {exc}")
+        logging.getLogger("overstats").error("failed to load query_tool config for rank history render", exc_info=exc, extra={"file_only": True})
         return {}
 
 

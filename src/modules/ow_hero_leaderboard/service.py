@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
@@ -172,8 +173,8 @@ class OWHeroLeaderboardSyncService:
         while True:
             try:
                 results = await self.sync_once()
-                print(
-                    "[overstats] ow hero leaderboard sync "
+                logging.getLogger("overstats").info(
+                    "Leaderboard | "
                     f"cn_status={results['cn'].status} "
                     f"cn_rows={results['cn'].rows_written} "
                     f"global_status={results['global'].status}"
@@ -181,7 +182,7 @@ class OWHeroLeaderboardSyncService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                print(f"[overstats] ow hero leaderboard sync failed: {type(exc).__name__}: {exc}")
+                logging.getLogger("overstats").error("ow hero leaderboard sync failed", exc_info=exc, extra={"file_only": True})
 
             delay_seconds = self.seconds_until_next_run(self.now_provider())
             await self.sleep_func(delay_seconds)

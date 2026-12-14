@@ -8,6 +8,7 @@ from ...subroles import draw_subrole_badge, get_subrole
 from ...dashen_promo import append_dashen_promo
 
 import asyncio
+import logging
 import base64
 import datetime
 import hashlib
@@ -43,6 +44,7 @@ from .teammate_awards import accumulate_award_metrics, select_teammate_awards
 from .season_baseline import count_info_used_heroes, parse_count_info, hero_baseline, number as _baseline_number
 from .period_activity import hourly_activity, stacked_activity
 from .summary_perks import PerkCatalog, hero_choices, period_choices, draw_choices
+from ...appreciation import load_appreciation_icon
 from ...query_tool import get_cached_asset_path
 from .summary_style import (
     C,
@@ -171,6 +173,9 @@ async def _ensure_resolved_target_risk_status(resolved_target):
     except Exception:
         return resolved_target
 
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, dict):
+        resolved_target["appreciation_level"] = data.get("level")
     risk_status = parse_risk_status(payload)
     resolved_target["risk_status"] = risk_status.to_dict() if risk_status else None
     return resolved_target
@@ -218,7 +223,7 @@ async def _run_summary_render_async(label, awaitable_factory):
     async with _get_summary_render_semaphore():
         wait_ms = int((loop.time() - queued_at) * 1000)
         if wait_ms >= SEASON_SUMMARY_RENDER_LOG_WAIT_MS:
-            print(
+            logging.getLogger("overstats").debug(
                 f"[season-summary-render] step={label} wait_ms={wait_ms} "
                 f"limit={SEASON_SUMMARY_RENDER_CONCURRENCY}"
             )
@@ -231,7 +236,7 @@ async def _run_summary_render_sync(label, func, *args):
     async with _get_summary_render_semaphore():
         wait_ms = int((loop.time() - queued_at) * 1000)
         if wait_ms >= SEASON_SUMMARY_RENDER_LOG_WAIT_MS:
-            print(
+            logging.getLogger("overstats").debug(
                 f"[season-summary-render] step={label} wait_ms={wait_ms} "
                 f"limit={SEASON_SUMMARY_RENDER_CONCURRENCY}"
             )
@@ -678,7 +683,7 @@ def _preload_summary_local_images():
             _SUMMARY_PRELOAD_IMAGE_COUNT += 1
             loaded_any = True
     if loaded_any:
-        print(
+        logging.getLogger("overstats").debug(
             f"[season-summary-preload] warmed_images={_SUMMARY_PRELOAD_IMAGE_COUNT} "
             f"used_mb={_SUMMARY_PRELOAD_IMAGE_BYTES / (1024 * 1024):.1f}/{SUMMARY_PRELOAD_IMAGE_BUDGET_MB}"
         )
@@ -689,10 +694,10 @@ def _summary_preload_worker():
     try:
         _preload_summary_local_images()
     except Exception as exc:
-        print(f"[season-summary-preload] worker_failed={type(exc).__name__}: {exc}")
+        logging.getLogger("overstats").exception("Summary preload failed", extra={"file_only": True})
     finally:
         cost_ms = int((datetime.datetime.now() - started_at).total_seconds() * 1000)
-        print(f"[season-summary-preload] finished cost_ms={cost_ms}")
+        logging.getLogger("overstats").debug(f"[season-summary-preload] finished cost_ms={cost_ms}")
 
 
 def _start_summary_preload():
@@ -736,10 +741,9 @@ async def _fetch_normal_match_page(customer_token, game_mode, page):
                 season=int(season),
             )
         )
-    except Exception as e:
-        print(
-            "[season_conclusion] request failed: "
-            f"queryMatchList mode={game_mode} page={page} {type(e).__name__}: {e}"
+    except Exception:
+        logging.getLogger("overstats").exception(
+            "Match list failed | mode=%s page=%s", game_mode, page, extra={"file_only": True}
         )
         return []
     if not payload or payload.get("code") != 0:
@@ -1527,8 +1531,8 @@ async def _build_rank_distribution_snapshot_from_ranking_dist(target_day):
 
     _, rank_scores = ranking_result
     raw_scores = [int(float(score)) for score in (rank_scores or []) if score]
-    print(
-        "[quick_dist_raw]",
+    logging.getLogger("overstats").debug(
+        "Quick distribution raw %s",
         {
             "count": len(raw_scores),
             "min": min(raw_scores) if raw_scores else None,
@@ -1633,8 +1637,8 @@ async def _build_quick_strength_distribution_data(customer_token, matches):
         for bucket in _all_rank_bucket_keys()
         if int(bucket_counts.get(str(bucket), 0)) > 0
     ]
-    print(
-        "[quick_dist]",
+    logging.getLogger("overstats").debug(
+        "Quick distribution %s",
         {
             "snapshot_date": snapshot.get("date"),
             "total_samples": int(snapshot.get("total_samples") or 0),
@@ -4378,7 +4382,12 @@ async def _render_period_image(
     name_x = 200
     name_y = 58
     name_w, name_h = _text_size(measure_draw, display_name, name_font)
-    risk_badge_x = name_x + name_w + 16
+    appreciation = load_appreciation_icon(OW_CONFIG, resolved_target.get("appreciation_level"), 54)
+    identity_end_x = name_x + name_w
+    if appreciation is not None:
+        appreciation_x = round(identity_end_x + 12)
+        identity_end_x = appreciation_x + appreciation.width
+    risk_badge_x = identity_end_x + 16
     risk_badge_max_width = max(96, min(250, 802 - risk_badge_x))
     risk_badge_width, risk_badge_height, _ = measure_risk_status_badge(
         measure_draw,
@@ -4390,7 +4399,6 @@ async def _render_period_image(
         max_width=risk_badge_max_width,
     )
     risk_badge_y = name_y + max(0, int((name_h - risk_badge_height) / 2))
-    identity_end_x = name_x + name_w
     if risk_badge_width:
         identity_end_x = risk_badge_x + risk_badge_width
     player_titles = _get_group_titles_safe(resolved_target.get("bnet_id"))
@@ -4598,6 +4606,8 @@ async def _render_period_image(
         draw.ellipse((avatar_x, avatar_y, avatar_x + avatar_size - 1, avatar_y + avatar_size - 1), fill=C.SURFACE_RAISED)
 
     draw.text((name_x, name_y), display_name, font=name_font, fill=C.INK)
+    if appreciation is not None:
+        canvas.paste(appreciation, (appreciation_x, round(name_y + (name_h - appreciation.height) / 2)), appreciation)
     if risk_badge_width:
         draw_risk_status_badge(
             draw,

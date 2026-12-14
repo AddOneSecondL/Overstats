@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 import copy
 import datetime as dt
@@ -953,7 +954,7 @@ class PatchNotesRequests:
             try:
                 page_html = await self.fetch_patch_page_html(month_url, source_key)
             except Exception as exc:
-                print(f"[overstats] patch_notes fetch failed: source={source_key} url={month_url} error={type(exc).__name__}: {exc}")
+                logging.getLogger("overstats").error(f"patch_notes fetch failed: source={source_key}", exc_info=exc, extra={"file_only": True})
                 continue
             blocks = _extract_live_patch_blocks(page_html)
             if not blocks:
@@ -1071,7 +1072,7 @@ class PatchNotesRequests:
             failures = await asyncio.gather(*(run(image_url) for image_url in normalized_urls), return_exceptions=True)
             for image_url, failure in zip(normalized_urls, failures):
                 if isinstance(failure, Exception):
-                    print(f"[overstats] patch_notes image cache failed: url={image_url} error={type(failure).__name__}: {failure}")
+                    logging.getLogger("overstats").error("patch_notes image cache failed:", exc_info=failure, extra={"file_only": True})
         return results
 
     async def _cache_single_image(self, client: httpx.AsyncClient, image_url: str, asset_dir: Path) -> Optional[Path]:

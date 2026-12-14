@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 import re
 from typing import Optional
@@ -239,7 +240,7 @@ class BlizzardProfileModule:
         try:
             return await self.api_client.get_icon_proxy(avatar_url)
         except Exception as exc:
-            print(f"[overstats] failed to fetch blizzard profile avatar: {exc}")
+            logging.getLogger("overstats").error("failed to fetch blizzard profile avatar", exc_info=exc, extra={"file_only": True})
             return None
 
     async def _warm_hero_icon_cache(self, parsed: BlizzardParsedProfile) -> None:
@@ -257,7 +258,7 @@ class BlizzardProfileModule:
             try:
                 data = await self.api_client.get_icon_proxy(icon_url)
             except Exception as exc:
-                print(f"[overstats] failed to fetch blizzard hero icon url={icon_url}: {exc}")
+                logging.getLogger("overstats").error("failed to fetch blizzard hero icon", exc_info=exc, extra={"file_only": True})
                 continue
             cache_query_tool_asset_bytes(icon_url, data, category="heroes")
 

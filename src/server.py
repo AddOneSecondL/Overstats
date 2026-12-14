@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
+import time
 import base64
 from collections.abc import Awaitable, Callable
 import locale
@@ -146,13 +149,13 @@ def _dashen_match_filters(payload: Dict[str, object]) -> Dict[str, str]:
     return {key: value for key in MATCH_FILTER_KEYS if (value := str(payload.get(key) or "").strip())}
 
 
-def _coerce_profile_render_mode(payload: Dict[str, object]) -> str:
+def _coerce_profile_render_mode(payload: Dict[str, object], *, default: str = "quick") -> str:
     if _coerce_bool(payload.get("competitive"), False):
         return "competitive"
     raw_mode = str(payload.get("mode") or payload.get("render_mode") or "").strip().lower()
     if raw_mode in {"competitive", "comp", "ranked"}:
         return "competitive"
-    return "quick"
+    return "quick" if raw_mode in {"quick", "unranked", "overview"} else default
 
 
 def _coerce_optional_int(payload: Dict[str, object], *keys: str) -> Optional[int]:
@@ -337,8 +340,8 @@ class DashenRequestQueue:
     async def run(self, label: str, factory: Callable[[], Awaitable[_T]]) -> _T:
         pending_requests = self._pending_requests()
         if pending_requests >= self.max_accepted_requests:
-            print(
-                "[overstats] dashen request rejected "
+            logger.warning(
+                "Queue full "
                 f"label={label} pending={pending_requests} active={self._active_requests} "
                 f"queued={self._queued_requests} max_accepted={self.max_accepted_requests}"
             )
@@ -364,8 +367,8 @@ class DashenRequestQueue:
 
         self._active_requests += 1
         if self._queued_requests > 0:
-            print(
-                "[overstats] dashen request dequeued "
+            logger.debug(
+                "Dequeued "
                 f"label={label} active={self._active_requests} queued={self._queued_requests}"
             )
         try:
@@ -528,7 +531,7 @@ class OverstatsCoreService:
                 include_previous_season=include_previous_season,
             ),
             render=render,
-            render_mode=_coerce_profile_render_mode(payload) if render else "quick",
+            render_mode=_coerce_profile_render_mode(payload, default="auto"),
         )
         resolved = result.resolved_bnet
         bundle = result.bundle
@@ -582,7 +585,7 @@ class OverstatsCoreService:
                 ) from exc
 
         include_previous_season = _coerce_bool(payload.get("include_previous_season"), True)
-        render_mode = _coerce_profile_render_mode(payload)
+        render_mode = _coerce_profile_render_mode(payload, default="auto")
 
         result = await dashen_profile_module.query_profile_image(
             DashenProfileQuery(
@@ -1935,6 +1938,16 @@ class OverstatsCoreService:
         return result.image.content
 
 
+logger = logging.getLogger("overstats")
+
+
+class OverstatsHTTPServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        logger.exception("HTTP handler failed")
+
+
 class AsyncRunner:
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
@@ -1956,7 +1969,7 @@ class AsyncRunner:
             try:
                 done_future.result()
             except Exception as exc:
-                print(f"[overstats] async background task failed: {exc}")
+                logger.exception("Background task failed")
 
         future.add_done_callback(_on_done)
 
@@ -1976,12 +1989,9 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
         dashen_max_concurrent_requests=config.dashen_max_concurrent_requests,
         dashen_max_accepted_requests=config.dashen_max_accepted_requests,
     )
-    print(
-        "[overstats] dashen request queue enabled "
-        f"max_concurrent={config.dashen_max_concurrent_requests} "
-        f"max_accepted={config.dashen_max_accepted_requests}"
-    )
-    print(f"[overstats] database writes enabled={config.enable_database_write}")
+    logger.info("Dashen | concurrency=%s  capacity=%s  database writes=%s",
+                config.dashen_max_concurrent_requests, config.dashen_max_accepted_requests,
+                "on" if config.enable_database_write else "off")
     async_runner = AsyncRunner()
     request_metrics_recorder = RequestMetricsRecorder() if config.enable_database_write else None
     if request_metrics_recorder is not None:
@@ -4706,7 +4716,19 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
         def log_message(self, format: str, *args: object) -> None:
             return
 
+        def log_request(self, code="-", size="-") -> None:
+            if not isinstance(code, int):
+                return
+            path = getattr(self, "path", "").split("?", 1)[0]
+            if path == "/healthz" and code == 200:
+                return
+            elapsed = (time.monotonic() - getattr(self, "_started_at", time.monotonic())) * 1000
+            level = logging.ERROR if code >= 400 else logging.INFO
+            logger.log(level, "%s  %-4s  %5.0f ms  %s", int(code), self.command, elapsed,
+                       path, exc_info=code >= 400 and sys.exc_info()[0] is not None)
+
         def _set_metrics_context(self, url: Optional[str]) -> None:
+            self._started_at = time.monotonic()
             if not config.enable_database_write:
                 self._request_metrics_url = None
                 self._request_metrics_recorded = False
@@ -4823,7 +4845,7 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
             self.wfile.write(b"\r\n")
             self.wfile.flush()
 
-    server = ThreadingHTTPServer((config.host, config.port), OverstatsRequestHandler)
+    server = OverstatsHTTPServer((config.host, config.port), OverstatsRequestHandler)
     asset_warmup_stop = start_query_tool_asset_warmup(query_tool_config)
     original_server_close = server.server_close
 

@@ -120,7 +120,7 @@ Rules:
 8. For hero_treemap, default to quick unless the user clearly asks for competitive. For explicit 6v6 requests use quick6v6 or competitive6v6. Open quick queue is open; open competitive queue is competitive_open.
 9. For patch_notes, default to latest.
 10. If the user asks for one player tool but the target is missing, still choose the best tool instead of chatting.
-11. For dashen_profile, a trailing `*` on the user's command means competitive mode.
+11. For dashen_profile, a trailing `*` on the user's command means competitive mode. Omit mode unless explicitly requested.
 12. Use career_compare for 生涯对比 (mini-program lifetime data); use hero_compare for 大神对比 or 英雄对比. Never request or put authentication tokens in tool arguments.
 13. For dashen_match, use role for the queried player's 重装, 输出 or 支援 matches.
 """.strip()
@@ -628,7 +628,7 @@ class AutoRouteModule:
 
     def _build_dashen_profile_selection(self, arguments: Dict[str, Any]) -> AutoRouteSelection:
         payload = _require_target_payload(arguments.get("target"))
-        payload["mode"] = _normalize_tool_mode(arguments.get("mode"))
+        payload["mode"] = _normalize_tool_mode(arguments.get("mode"), default="auto")
         return AutoRouteSelection(
             tool_name="dashen_profile",
             module_name="dashen_profile",

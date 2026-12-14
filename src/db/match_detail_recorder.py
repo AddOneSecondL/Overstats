@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 import json
 import time
@@ -354,7 +355,7 @@ class MatchDetailRecorder:
             await self._queue.put(event)
             wait_ms = int((time.monotonic() - started) * 1000)
             if wait_ms >= 200:
-                print(f"[anonymous-statistics] enqueue_wait_ms={wait_ms} queued={self._queue.qsize()}")
+                logging.getLogger("overstats").debug(f"[anonymous-statistics] enqueue_wait_ms={wait_ms} queued={self._queue.qsize()}")
 
     async def close(self) -> None:
         if not self._started or self._closed:
@@ -382,7 +383,7 @@ class MatchDetailRecorder:
                 self.db._warn_once(f"anonymous statistics write failed: {type(exc).__name__}")
             finally:
                 cost_ms = int((time.monotonic() - started) * 1000)
-                print(f"[anonymous-statistics] batch_size={len(batch)} batch_ms={cost_ms} queued={self._queue.qsize()}")
+                logging.getLogger("overstats").debug(f"[anonymous-statistics] batch_size={len(batch)} batch_ms={cost_ms} queued={self._queue.qsize()}")
                 for _ in batch:
                     self._queue.task_done()
 

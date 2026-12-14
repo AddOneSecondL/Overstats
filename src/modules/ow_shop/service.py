@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from dataclasses import dataclass
 import datetime as dt
@@ -120,7 +121,7 @@ class OWShopModule:
         for source, result in zip(SHOP_SECTION_SOURCES, results):
             if isinstance(result, Exception):
                 failures[source.title] = f"{type(result).__name__}: {result}"
-                print(f"[overstats] ow_shop fetch failed: section={source.title} error={type(result).__name__}: {result}")
+                logging.getLogger("overstats").error(f"ow_shop fetch failed: section={source.title}", exc_info=result, extra={"file_only": True})
                 continue
             if result.items:
                 sections.append(result)
@@ -161,13 +162,13 @@ class OWShopModule:
                 hint="Install Pillow in the runtime environment to enable image rendering.",
             ) from exc
         if len(rendered.content) > MAX_RENDER_BYTES:
-            print(
-                f"[overstats] ow_shop render is still oversized after compression: "
+            logging.getLogger("overstats").error(
+                f"Shop render is still oversized after compression: "
                 f"bytes={len(rendered.content)} limit={MAX_RENDER_BYTES}"
             )
         elif rendered.media_type != "image/png":
-            print(
-                f"[overstats] ow_shop render exceeded png budget and was compressed: "
+            logging.getLogger("overstats").debug(
+                f"Shop render exceeded png budget and was compressed: "
                 f"media_type={rendered.media_type} bytes={len(rendered.content)}"
             )
         return rendered
@@ -178,7 +179,7 @@ class OWShopModule:
         try:
             payload = json.loads(self.data_cache_path.read_text(encoding="utf-8"))
         except Exception as exc:
-            print(f"[overstats] failed to read ow_shop cache {self.data_cache_path}: {exc}")
+            logging.getLogger("overstats").error(f"failed to read ow_shop cache {self.data_cache_path}", exc_info=exc, extra={"file_only": True})
             return None
         if not isinstance(payload, dict):
             return None
@@ -195,7 +196,7 @@ class OWShopModule:
             try:
                 content = cache_path.read_bytes()
             except Exception as exc:
-                print(f"[overstats] failed to read ow_shop image cache {cache_path}: {exc}")
+                logging.getLogger("overstats").error(f"failed to read ow_shop image cache {cache_path}", exc_info=exc, extra={"file_only": True})
                 continue
             if len(content) > MAX_RENDER_BYTES:
                 try:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 import datetime as dt
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
@@ -376,7 +377,7 @@ class OWEsportsRequests:
                 try:
                     content = await self.api_client.get_icon(url)
                 except Exception as exc:
-                    print(f"[overstats] ow_esports logo fetch failed: url={url} error={type(exc).__name__}: {exc}")
+                    logging.getLogger("overstats").error("ow_esports logo fetch failed:", exc_info=exc, extra={"file_only": True})
                     return
                 if content:
                     assets[url] = content

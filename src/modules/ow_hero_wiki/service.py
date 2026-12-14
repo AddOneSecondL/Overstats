@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from dataclasses import dataclass
 import html
@@ -346,7 +347,7 @@ class OWHeroWikiModule:
                     answer = generated
                     answer_mode = "generated"
             except Exception as exc:
-                print(f"[overstats] hero wiki question answering failed: {type(exc).__name__}")
+                logging.getLogger("overstats").error("hero wiki question answering failed", exc_info=exc, extra={"file_only": True})
 
         output = OWHeroWikiOutput(
             hero=hero_context.hero_cn,
@@ -552,7 +553,7 @@ class OWHeroWikiModule:
                             card["icon_url"] = urls[card["icon_file"]]
                     payload["_icons_retry_at"] = now + (86400 if len(urls) == len(set(filenames)) else 300)
                 except Exception as exc:
-                    print(f"[overstats] wiki icon lookup failed: {type(exc).__name__}")
+                    logging.getLogger("overstats").error("wiki icon lookup failed", exc_info=exc, extra={"file_only": True})
                     payload["_icons_retry_at"] = now + 300
         profile = self.requests.translation_profile()
         if profile and (payload.get("_translation_profile") != profile
@@ -594,7 +595,7 @@ class OWHeroWikiModule:
         try:
             translated_texts = await self.requests.translate_texts([text for _, text in targets], glossary=glossary)
         except Exception as exc:
-            print(f"[overstats] hero wiki translation failed: {type(exc).__name__}: {exc}")
+            logging.getLogger("overstats").error("hero wiki translation failed", exc_info=exc, extra={"file_only": True})
             return False
         if not translated_texts:
             return False
@@ -835,7 +836,7 @@ class OWHeroWikiModule:
         try:
             config = self.config_loader()
         except Exception as exc:
-            print(f"[overstats] failed to load query_tool for hero wiki: {type(exc).__name__}: {exc}")
+            logging.getLogger("overstats").error("failed to load query_tool for hero wiki", exc_info=exc, extra={"file_only": True})
             return {}
         return config if isinstance(config, dict) else {}
 

@@ -252,6 +252,8 @@ def normalize_count_payload(
     for key, value in raw_data.items():
         if key in {"presetsSummaryData", "openSummaryData"} and isinstance(value, dict):
             merged_summary = dict(merged_data.get(key, {}))
+            # Missing death counts must not be scored as a deathless season.
+            merged_summary["aveDeath"] = value.get("aveDeath")
             raw_server_map = value.get("serverMapCountData")
             for sub_key, sub_value in value.items():
                 if sub_key == "serverMapCountData":

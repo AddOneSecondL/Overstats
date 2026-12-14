@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from ..appreciation import load_appreciation_icon
 from ..map_modes import draw_map_mode_icon
 
 from ..subroles import draw_subrole_badge, get_subrole
@@ -46,7 +48,7 @@ from ..dashen_summary.runtime.summary_style import (
     with_alpha,
 )
 from ..dashen_summary.runtime.summary_typography import SmoothDraw, smooth_mask
-from .engine import HeroBillboardEntry, HeroUsageRow, ProfileRenderContext, RolePanelEntry
+from .engine import _select_stats_summary, HeroBillboardEntry, HeroUsageRow, ProfileRenderContext, RolePanelEntry
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -435,10 +437,9 @@ def _draw_name_block(
         cursor += badge_width + 14
 
     if level > 0:
-        icon = _load_appreciation_icon(config, level)
+        icon = load_appreciation_icon(config, level, 64)
         if icon is not None:
-            icon = _resize_image(icon, (64, 64))
-            canvas.paste(icon, (cursor, top + 30), icon)
+            canvas.paste(icon, (round(cursor), top + 30), icon)
             cursor += 76
 
     if title and title != STR_NO_TITLE:
@@ -487,25 +488,6 @@ def _draw_province_rank(canvas: Any, draw: Any, payload_data: Dict[str, Any], to
         draw.text((text_x, y + tile_h // 2), _truncate_text_to_width(draw, label, label_room, label_font), font=label_font, fill=C.INK, anchor="lm")
 
 
-def _select_stats_summary(payload_data: Dict[str, Any]) -> Dict[str, Any]:
-    for key in ("presetsSummaryData", "v6SummaryData", "openSummaryData"):
-        summary = payload_data.get(key)
-        if not isinstance(summary, dict):
-            continue
-        # Normalization fills missing summaries with zeros. Server averages
-        # alone do not indicate that this player played the mode.
-        fields = ("matchSum",) if summary.get("matchSum") is not None else (
-            "aveKill", "aveHeroDamage", "aveCure", "aveResistDamage", "aveDeath",
-        )
-        for field in fields:
-            try:
-                if float(summary.get(field) or 0) > 0:
-                    return summary
-            except (TypeError, ValueError):
-                continue
-    return {}
-
-
 def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: int, y: int, width: int) -> None:
     _card(draw, (x, y, x + width - 1, y + STATS_CARD_H - 1), STR_STATS_TITLE, display=False)
 
@@ -530,12 +512,13 @@ def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: in
     server = summary.get("serverMapCountData") if isinstance(summary.get("serverMapCountData"), dict) else {}
 
 
+    radar_source = summary or recent
     radar_data = {
-        "kill": (recent.get("aveKill", 0), server.get("maxKill", 1), STR_STAT_KILL),
-        "damage": (recent.get("aveDamage", 0), server.get("maxDamage", 1), STR_STAT_DAMAGE),
-        "cure": (recent.get("aveCure", 0), server.get("maxCure", 1), STR_STAT_CURE),
-        "resist": (recent.get("aveResistDamage", 0), server.get("maxResistDamage", 1), STR_STAT_RESIST),
-        "death": (recent.get("aveDeath", 0), server.get("maxDeath", 1), STR_STAT_SURVIVE),
+        "kill": (radar_source.get("aveKill", 0), server.get("maxKill", 1), STR_STAT_KILL),
+        "damage": (radar_source.get("aveHeroDamage" if summary else "aveDamage", 0), server.get("maxDamage", 1), STR_STAT_DAMAGE),
+        "cure": (radar_source.get("aveCure", 0), server.get("maxCure", 1), STR_STAT_CURE),
+        "resist": (radar_source.get("aveResistDamage", 0), server.get("maxResistDamage", 1), STR_STAT_RESIST),
+        "death": (radar_source.get("aveDeath"), server.get("death"), STR_STAT_SURVIVE),
     }
 
     labels: list[tuple[str, Any, Any, Any, Any]] = [
@@ -585,6 +568,14 @@ def _draw_bar(draw: Any, x: float, y: float, width: float, height: float, ratio:
         draw.rounded_rectangle((x, y, x + max(height, int(width * ratio)), y + height), radius=height / 2, fill=color)
 
 
+def _survival_ratio(deaths: Any, server_deaths: Any) -> float:
+    # Equal to the server average is the midpoint. Missing data stays neutral.
+    baseline = _safe_float(server_deaths)
+    if deaths in (None, "") or baseline <= 0:
+        return 0.5
+    return baseline / (baseline + max(0.0, _safe_float(deaths)))
+
+
 def _draw_radar_chart(
     draw: Any,
     center_x: int,
@@ -615,7 +606,7 @@ def _draw_radar_chart(
         top = _safe_float(max_value)
         if top <= 0:
             top = 1
-        ratio = 1.0 - (current / (top * 1.5)) if key == "death" else current / top
+        ratio = _survival_ratio(value, max_value) if key == "death" else current / top
         ratio = max(0.05, min(1.0, ratio))
         points.append(point(angles[index], radius * ratio))
 
@@ -678,7 +669,7 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
         tier_icon = _load_level_tier_icon(_hero_level_tier(row.hero_level)) if row.hero_level > 0 else None
         if tier_icon is not None:
             tier_icon = _resize_image(tier_icon, (64, 64))
-            canvas.paste(tier_icon, (center_x - 32, portrait_y + portrait_size - 44), tier_icon)
+            canvas.paste(tier_icon, (center_x - 32, portrait_y + portrait_size - 28), tier_icon)
 
         title_font = _fit_ui_font(draw, title_text, tile_w - 20, 25, 18, bold=True)
         draw.text((center_x, tile_y + tile_h - 50), title_text, font=title_font, fill=C.INK, anchor="mm")
@@ -1169,13 +1160,6 @@ def _normalize_role_type(role_type: Any) -> str:
     return normalized
 
 
-def _load_appreciation_icon(config: Dict[str, Any], level: int) -> Any | None:
-    level_map = config.get("appreciationLevelIcon")
-    if not isinstance(level_map, dict):
-        return None
-    return _load_remote_asset_image(level_map.get(str(level)))
-
-
 def _load_remote_asset_image(url: Any, category: str = "misc") -> Any | None:
     from PIL import Image
 
@@ -1218,7 +1202,7 @@ def _load_ow_config() -> Dict[str, Any]:
     try:
         return load_query_tool()
     except Exception as exc:
-        print(f"[overstats] failed to load query_tool config for profile render: {exc}")
+        logging.getLogger("overstats").error("failed to load query_tool config for profile render", exc_info=exc, extra={"file_only": True})
         return {}
 
 

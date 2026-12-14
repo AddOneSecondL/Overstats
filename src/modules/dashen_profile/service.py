@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -40,7 +41,7 @@ class DashenProfileModule:
         query: DashenProfileQuery,
         *,
         render: bool = False,
-        render_mode: str = "quick",
+        render_mode: str = "auto",
     ) -> DashenProfileOutput:
         query, resolved_bnet = await self._resolve_query(query)
         bundle = await self.requests.get_profile_bundle(query)
@@ -99,7 +100,7 @@ class DashenProfileModule:
             render=False,
         )
 
-    async def query_profile_image(self, query: DashenProfileQuery, *, render_mode: str = "quick") -> DashenProfileOutput:
+    async def query_profile_image(self, query: DashenProfileQuery, *, render_mode: str = "auto") -> DashenProfileOutput:
         return await self.query_profile(query, render=True, render_mode=render_mode)
 
     async def _resolve_query(self, query: DashenProfileQuery) -> tuple[DashenProfileQuery, Optional[BnetSearchResult]]:
@@ -154,7 +155,7 @@ class DashenProfileModule:
         try:
             return await self.requests.api_client.get_icon(avatar_url)
         except Exception as exc:
-            print(f"[overstats] failed to fetch dashen profile avatar: {exc}")
+            logging.getLogger("overstats").error("failed to fetch dashen profile avatar", exc_info=exc, extra={"file_only": True})
             return None
 
 

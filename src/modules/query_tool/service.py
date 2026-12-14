@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import asyncio
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -30,6 +31,7 @@ LEGACY_ASSET_DIR = PROJECT_ROOT.parent / "overstats" / "res" / "query_tool_asset
 QUERY_TOOL_ASSET_MANIFEST_PATH = QUERY_TOOL_ASSET_DIR / "assets_manifest.json"
 IMAGE_URL_KEYS = ("icon", "image", "avatar", "portrait", "background", "smallIconUrl", "ddHeroIcon")
 ASSET_SECTION_DIRS = {
+    "appreciationLevelIcon": "appreciation",
     "mapList": "maps",
     "heroList": "heroes",
     "heroPerkList": "perk",
@@ -95,7 +97,7 @@ def _read_config_object(path: Path) -> Dict[str, Any]:
             return payload
         raise ValueError("expected a JSON object")
     except (OSError, ValueError) as exc:
-        print(f"[overstats] failed to read config {path}: {exc}")
+        logging.getLogger("overstats").error(f"failed to read config {path}", exc_info=exc, extra={"file_only": True})
         return {}
 
 
@@ -207,33 +209,28 @@ def start_query_tool_asset_warmup(config: Dict[str, Any]) -> threading.Event:
                                     path = _download_asset(client, url, category)
                                 entry = {"category": category, "path": str(path.relative_to(QUERY_TOOL_ASSET_DIR))}
                             except Exception as exc:
+                                logging.getLogger("overstats").exception("Asset download failed: %s", category, extra={"file_only": True})
                                 status = "failed"
                                 entry = {"category": category, "error": f"{type(exc).__name__}: {exc}"}
                             with lock:
                                 counts[status] += 1
                                 manifest[url] = entry
-                                done = sum(counts.values())
-                                _print_asset_progress(
-                                    done, len(assets), counts["cached"],
-                                    counts["downloaded"], counts["failed"], status,
-                                )
                 except Exception as exc:
-                    print(f"[overstats] background asset worker failed: {exc}")
+                    logging.getLogger("overstats").error("background asset worker failed", exc_info=exc, extra={"file_only": True})
 
             workers = [threading.Thread(target=worker, name="query-tool-asset", daemon=True)
                        for _ in range(min(get_asset_download_workers(), len(assets)))]
-            print(f"[overstats] background asset warmup: total={len(assets)} dir={QUERY_TOOL_ASSET_DIR}")
-            _print_asset_progress(0, len(assets), 0, 0, 0, "start")
             for thread in workers:
                 thread.start()
             for thread in workers:
                 thread.join()
-            if assets:
-                print()
             _write_asset_manifest(manifest)
-            print(f"[overstats] background assets {'stopped' if stop.is_set() else 'finished'}: {counts}")
+            logging.getLogger("overstats").info(
+                "Assets | cached=%s  downloaded=%s  failed=%s",
+                counts["cached"], counts["downloaded"], counts["failed"],
+            )
         except Exception as exc:
-            print(f"[overstats] background asset warmup failed: {exc}")
+            logging.getLogger("overstats").error("background asset warmup failed", exc_info=exc, extra={"file_only": True})
 
     threading.Thread(target=run, name="query-tool-warmup", daemon=True).start()
     return stop
@@ -329,7 +326,7 @@ def ensure_query_tool_assets(config: Dict[str, Any] | None = None) -> Dict[str, 
                         "error": f"{type(exc).__name__}: {exc}",
                     }
                     print()
-                    print(f"[overstats] failed to download query_tool asset {url}: {exc}")
+                    logging.getLogger("overstats").error("failed to download query_tool asset", exc_info=exc, extra={"file_only": True})
                 _print_asset_progress(checked, total, cached, downloaded, failed, status)
 
     _write_asset_manifest(manifest)
@@ -398,7 +395,7 @@ class QueryToolModule:
             try:
                 write_query_tool(merged_config)
             except Exception as exc:
-                print(f"[overstats] failed to write {QUERY_TOOL_RUNTIME_PATH}: {exc}")
+                logging.getLogger("overstats").error(f"failed to write {QUERY_TOOL_RUNTIME_PATH}", exc_info=exc, extra={"file_only": True})
 
             _CONFIG_CACHE = merged_config
             _CONFIG_UPDATED = True
@@ -418,7 +415,12 @@ def load_query_tool(force_refresh: bool = False) -> Dict[str, Any]:
 def _iter_asset_urls(config: Dict[str, Any]) -> Iterable[Dict[str, str]]:
     for section, value in (config or {}).items():
         category = ASSET_SECTION_DIRS.get(section, _category_from_section(section))
-        if isinstance(value, list):
+        if section == "appreciationLevelIcon" and isinstance(value, dict):
+            for raw in value.values():
+                url = _normalize_url(raw) if isinstance(raw, str) else ""
+                if url.startswith(("http://", "https://")):
+                    yield {"url": url, "category": category}
+        elif isinstance(value, list):
             for item in value:
                 if isinstance(item, dict):
                     yield from _iter_item_urls(item, category)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import asyncio
 from contextlib import contextmanager
 import time
@@ -235,14 +237,13 @@ class DashenQuickStrengthEngine:
         @contextmanager
         def stage(name: str):
             started = time.monotonic()
-            print(f"[overstats] quick-strength trace={trace_id} stage={name} start", flush=True)
+            logging.getLogger("overstats").debug(f"[overstats] quick-strength trace={trace_id} stage={name} start")
             try:
                 yield
             finally:
                 elapsed = time.monotonic() - started
-                print(
+                logging.getLogger("overstats").debug(
                     f"[overstats] quick-strength trace={trace_id} stage={name} elapsed_s={elapsed:.3f}",
-                    flush=True,
                 )
 
         match_limit = normalize_limit(limit)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections import Counter
 import math
 import sqlite3
@@ -41,7 +42,7 @@ class IDPoolDB:
             if message in cls._warned_messages:
                 return
             cls._warned_messages.add(message)
-        print(f"[overstats] {message}")
+        logging.getLogger("overstats").error(message, extra={"file_only": True})
 
     def _get_connection(self) -> Optional[sqlite3.Connection]:
         if not self.db_path.exists():

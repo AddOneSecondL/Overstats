@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import json
 from typing import Any, Dict
 
@@ -46,20 +47,20 @@ class QueryToolRequests:
                             merged[key] = value
             except Exception as exc:
                 failures.append(f"query_tool: {type(exc).__name__}: {exc}")
-                print(f"[overstats] failed to fetch remote query_tool base fields: {exc}")
+                logging.getLogger("overstats").error("failed to fetch remote query_tool base fields", exc_info=exc, extra={"file_only": True})
 
             for key, url in REMOTE_SECTION_SOURCES.items():
                 try:
                     merged[key] = await self._fetch_json(client, url, key)
                 except Exception as exc:
                     failures.append(f"{key}: {type(exc).__name__}: {exc}")
-                    print(f"[overstats] failed to fetch remote {key}: {exc}")
+                    logging.getLogger("overstats").error(f"failed to fetch remote {key}", exc_info=exc, extra={"file_only": True})
             if not merged:
                 raise RuntimeError(
                     "failed to fetch query_tool from NetEase remote sources: "
                     + "; ".join(failures)
                 )
-            print(f"[overstats] fetched query_tool from NetEase remote sources: sections={len(merged)}")
+            logging.getLogger("overstats").info("NetEase configuration | %s sections", len(merged))
             return merged
 
     async def _fetch_json(self, client: httpx.AsyncClient, url: str, label: str) -> Any:
