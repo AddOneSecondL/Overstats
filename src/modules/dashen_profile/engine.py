@@ -980,29 +980,25 @@ class DashenProfileEngine:
 
 
 def _resolve_hero_payload_rows(payload_data: Dict[str, Any], *, quick_mode: bool) -> tuple[str, list[Dict[str, Any]]]:
-    if quick_mode:
-        primary = _list_dicts(payload_data.get("presetsHeroUseSummaryList")) or _list_dicts(payload_data.get("presetsyList"))
-        if primary:
-            hero_rows = primary
-            title = HERO_TITLE_QUICK_5V5
-        else:
-            hero_rows = (
-                _list_dicts(payload_data.get("v6HeroUseSummaryList"))
-                or _list_dicts(payload_data.get("openHeroUseSummaryList"))
-                or _list_dicts(payload_data.get("openHeroList"))
-            )
-            title = HERO_TITLE_QUICK_6V6
-    else:
-        primary = _list_dicts(payload_data.get("presetsHeroUseSummaryList")) or _list_dicts(payload_data.get("presetsHeroList"))
-        if primary:
-            hero_rows = primary
-            title = HERO_TITLE_COMP_5V5
-        else:
-            hero_rows = _list_dicts(payload_data.get("openHeroUseSummaryList")) or _list_dicts(payload_data.get("openHeroList"))
-            title = HERO_TITLE_COMP_6V6
-
-    hero_rows.sort(key=lambda item: _safe_float(item.get("gameTime")), reverse=True)
-    return title, hero_rows
+    primary = ("presetsHeroUseSummaryList", "presetsyList", "presetsHeroList") if quick_mode else (
+        "presetsHeroUseSummaryList", "presetsHeroList",
+    )
+    fallback = ("v6HeroUseSummaryList", "openHeroUseSummaryList", "openHeroList") if quick_mode else (
+        "openHeroUseSummaryList", "openHeroList", "v6HeroUseSummaryList",
+    )
+    for title, keys in (
+        (HERO_TITLE_QUICK_5V5 if quick_mode else HERO_TITLE_COMP_5V5, primary),
+        (HERO_TITLE_QUICK_6V6 if quick_mode else HERO_TITLE_COMP_6V6, fallback),
+    ):
+        for key in keys:
+            rows = [
+                item for item in _list_dicts(payload_data.get(key))
+                if _safe_float(item.get("gameTime")) > 0 or _safe_int(item.get("matchSum")) > 0
+            ]
+            if rows:
+                rows.sort(key=lambda item: _safe_float(item.get("gameTime")), reverse=True)
+                return title, rows
+    return ("快速比赛英雄使用时长" if quick_mode else "竞技比赛英雄使用时长"), []
 
 
 def _build_hero_rank_overlay_lookup(sport_data: Dict[str, Any]) -> Dict[str, HeroRankOverlay]:

@@ -65,6 +65,7 @@ from .render import (
     _perk_lookup,
     _resize_image,
     _resolve_player_hero,
+    _role_label,
     _text_size,
     _text_width,
 )
@@ -1300,6 +1301,13 @@ def _render_all_players_waterfall_readable(
     return _pil_to_rendered(image)
 
 
+def _match_stat(player: dict[str, Any], key: str) -> Any:
+    value = player.get(key)
+    if key == "finalHit" and value in (None, ""):
+        return player.get("finalBlows")
+    return value
+
+
 def calculate_match_scores(match_data: dict[str, Any]) -> dict[str, int]:
     try:
         team = match_data.get("teammateList", [])
@@ -1307,7 +1315,7 @@ def calculate_match_scores(match_data: dict[str, Any]) -> dict[str, int]:
         game_time = match_data.get("gameTimeSec", 1)
 
         def sum_stat(player_list: Sequence[dict[str, Any]], key: str) -> float:
-            return sum(float(player.get(key, 0) or 0) for player in player_list)
+            return sum(float(_match_stat(player, key) or 0) for player in player_list)
 
         s_time = min(100.0, (float(game_time or 0) / 1200.0) * 100.0)
         t_obj = sum_stat(team, "targetCompetingTime")
@@ -1363,10 +1371,10 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
     map_info = _find_map(config, match_data.get("mapGuid"))
     map_name = map_info.get("name") or "未知地图"
     map_mode = map_info.get("mode") or "未知模式"
-    result_text = "胜利" if match_data.get("matchRet") == 1 else "平局" if match_data.get("matchRet") == 0 else "失败"
-    score = f"{match_data.get('teamScore')} : {match_data.get('opponentScore')}"
+    result_text = {"1": "胜利", "0": "平局", "-1": "失败"}.get(str(match_data.get("matchRet")), "未知")
+    score = " : ".join(str(match_data[k]) if match_data.get(k) is not None else "未知" for k in ("teamScore", "opponentScore"))
     game_time_sec = int(match_data.get("gameTimeSec") or 0)
-    duration = f"{game_time_sec // 60:02d}:{game_time_sec % 60:02d}"
+    duration = f"{game_time_sec // 60:02d}:{game_time_sec % 60:02d}" if game_time_sec > 0 else "未知"
     lines = [
         "[对局概览]",
         f"地图：{map_name}（{map_mode}）",
@@ -1375,38 +1383,23 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
         f"焦点玩家：{target_player_id}",
         "",
     ]
-    header = (
-        "| 玩家 | 英雄 | 击杀 | 助攻 | 死亡 | 最终击杀 | 目标时间 | 英雄伤害 | 承伤 | 治疗 | 吃疗 | 格挡 |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-    )
+    columns = {
+        "消灭": "kill", "助攻": "assist", "死亡": "death", "最终击杀": "finalHit",
+        "单杀": "soloKills", "目标争夺时间": "targetCompetingTime", "英雄伤害": "heroDamage",
+        "承伤": "damageTaken", "治疗": "cure", "吃疗": "healingTaken", "格挡": "resistDamage",
+    }
 
     def team_block(player_list: Sequence[dict[str, Any]], team_name: str) -> list[str]:
-        block = [f"[{team_name}]", *header]
-        for player in player_list:
+        block = [f"[{team_name}]", " | ".join(["玩家", "职责", "展示英雄", *columns])]
+        for player in player_list or []:
             name = str(player.get("name") or "未知玩家")
             display_name = f"* {name}" if name == target_player_id else name
             hero_info = _resolve_player_hero(config, player)
-            hero_name = hero_info.get("name") or "未知英雄"
-            block.append(
-                "| "
-                + " | ".join(
-                    [
-                        display_name,
-                        hero_name,
-                        str(player.get("kill", 0)),
-                        str(player.get("assist", 0)),
-                        str(player.get("death", 0)),
-                        str(player.get("finalHit", 0)),
-                        str(player.get("targetCompetingTime", 0)),
-                        f"{int(player.get('heroDamage', 0) or 0):,}",
-                        f"{int(player.get('damageTaken', 0) or 0):,}",
-                        f"{int(player.get('cure', 0) or 0):,}",
-                        f"{int(player.get('healingTaken', 0) or 0):,}",
-                        f"{int(player.get('resistDamage', 0) or 0):,}",
-                    ]
-                )
-                + " |"
-            )
+            values = [display_name, _role_label(player, hero_info) or "未知", hero_info.get("name") or "未知英雄"]
+            for key in columns.values():
+                value = _match_stat(player, key)
+                values.append("未知" if value in (None, "") else str(value))
+            block.append(" | ".join(values))
         block.append("")
         return block
 
@@ -1433,10 +1426,16 @@ def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], t
         for hero in hero_list:
             hero_info = _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
             hero_name = hero_info.get("name") or f"未知英雄（{hero.get('heroGuid') or hero.get('heroId')}）"
-            lines.append(f"- 英雄：{hero_name}")
+            role = _role_label({}, hero_info) or "未知"
+            seconds = (hero.get("statMap") or {}).get(GAME_TIME_GUID)
+            duration = f"{seconds}秒" if seconds not in (None, "") else "未知"
+            lines.append(f"- 英雄：{hero_name}（{role}，使用时长：{duration}）")
             for row in _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {}):
-                avg_suffix = f"（均值 {row['avg_text']}）" if row.get("avg_text") not in {"", "-"} else ""
-                lines.append(f"  * {row['label']}：{row['value_text']}{avg_suffix}")
+                if row["guid"] == GAME_TIME_GUID:
+                    continue
+                ratio = row.get("avg_ratio")
+                suffix = f"（同口径参考均值的{ratio:.0%}）" if ratio is not None else ""
+                lines.append(f"  * {row['label']}：{row['value_text']}{suffix}")
             lines.append("")
         lines.append("")
     return "\n".join(lines)
@@ -1454,7 +1453,7 @@ def build_carry_index_data(match_data: dict[str, Any]) -> list[dict[str, Any]]:
             total_healing = float(player.get("cure", 0) or 0)
             total_blocked = float(player.get("resistDamage", 0) or 0)
             total_kill = float(player.get("kill", 0) or 0)
-            total_final_blows = float(player.get("finalBlows", player.get("finalHit", 0)) or 0)
+            total_final_blows = float(_match_stat(player, "finalHit") or 0)
             total_solo_kills = float(player.get("soloKills", 0) or 0)
             total_assist = float(player.get("assist", 0) or 0)
             total_healing_taken = float(player.get("healingTaken", 0) or 0)

@@ -148,12 +148,14 @@ def payload_has_profile_content(payload: Any) -> bool:
         "v6HeroUseSummaryList",
         "openHeroUseSummaryList",
         "presetsHeroList",
+        "presetsyList",
         "openHeroList",
         "userProvinceRankList",
     )
     dict_fields = (
         "presetsSummaryData",
         "openSummaryData",
+        "v6SummaryData",
         "recentMatchCount",
         "gameAction",
     )

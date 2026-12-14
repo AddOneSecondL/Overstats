@@ -487,6 +487,25 @@ def _draw_province_rank(canvas: Any, draw: Any, payload_data: Dict[str, Any], to
         draw.text((text_x, y + tile_h // 2), _truncate_text_to_width(draw, label, label_room, label_font), font=label_font, fill=C.INK, anchor="lm")
 
 
+def _select_stats_summary(payload_data: Dict[str, Any]) -> Dict[str, Any]:
+    for key in ("presetsSummaryData", "v6SummaryData", "openSummaryData"):
+        summary = payload_data.get(key)
+        if not isinstance(summary, dict):
+            continue
+        # Normalization fills missing summaries with zeros. Server averages
+        # alone do not indicate that this player played the mode.
+        fields = ("matchSum",) if summary.get("matchSum") is not None else (
+            "aveKill", "aveHeroDamage", "aveCure", "aveResistDamage", "aveDeath",
+        )
+        for field in fields:
+            try:
+                if float(summary.get(field) or 0) > 0:
+                    return summary
+            except (TypeError, ValueError):
+                continue
+    return {}
+
+
 def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: int, y: int, width: int) -> None:
     _card(draw, (x, y, x + width - 1, y + STATS_CARD_H - 1), STR_STATS_TITLE, display=False)
 
@@ -500,11 +519,16 @@ def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: in
         draw.rounded_rectangle((cursor, y + 27, cursor + 14, y + 41), radius=4, fill=color)
         cursor -= 18
 
-    summary = payload_data.get("presetsSummaryData")
-    if not isinstance(summary, dict) or not summary:
-        summary = payload_data.get("openSummaryData") if isinstance(payload_data.get("openSummaryData"), dict) else {}
-    server = summary.get("serverMapCountData") if isinstance(summary.get("serverMapCountData"), dict) else {}
+    summary = _select_stats_summary(payload_data)
     recent = payload_data.get("recentMatchCount") if isinstance(payload_data.get("recentMatchCount"), dict) else {}
+    if not summary and not any(recent.get(k) for k in (
+        "aveKill", "aveDamage", "aveCure", "aveResistDamage", "aveDeath",
+    )):
+        draw.text((x + width // 2, y + 208), "本赛季暂无该模式统计", font=_ui_font(24), fill=C.MUTED, anchor="mm")
+        _draw_week_action(draw, payload_data, x, y + STATS_CARD_H, width)
+        return
+    server = summary.get("serverMapCountData") if isinstance(summary.get("serverMapCountData"), dict) else {}
+
 
     radar_data = {
         "kill": (recent.get("aveKill", 0), server.get("maxKill", 1), STR_STAT_KILL),
@@ -720,7 +744,10 @@ def _draw_hero_usage_card(
 ) -> None:
     x1, y1, x2, y2 = box
     _card(draw, box, hero_title, display=False)
-    max_length = rows[0].game_time if rows else 0.0
+    if not rows:
+        draw.text(((x1 + x2) // 2, (y1 + CARD_HEAD + y2) // 2), "本赛季暂无英雄数据", font=_ui_font(24), fill=C.MUTED, anchor="mm")
+        return
+    max_length = rows[0].game_time
     provinces = []
     for row in rows:
         for billboard in list(row.billboards)[:2]:

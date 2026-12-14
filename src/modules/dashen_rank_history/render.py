@@ -364,7 +364,7 @@ def _season_banner_path(season):
     return SEASON_LOGO_DIR / f"s{season}.png"
 
 
-_banner_checked_at = 0.0
+_banner_checked_at = {}
 
 
 async def ensure_season_banners(seasons):
@@ -375,11 +375,16 @@ async def ensure_season_banners(seasons):
     import httpx
     from PIL import Image
 
-    global _banner_checked_at
-    missing = {int(item.get("season") or 0) for item in seasons if int(item.get("season") or 0)>0 and not _season_banner_path(int(item["season"])).exists()}
-    if not missing or time.monotonic() - _banner_checked_at < 3600:
+    now = time.monotonic()
+    missing = {
+        season for item in seasons
+        if (season := int(item.get("season") or 0)) > 0
+        and not _season_banner_path(season).exists()
+        and now - _banner_checked_at.get(season, -3600) >= 3600
+    }
+    if not missing:
         return
-    _banner_checked_at = time.monotonic()
+    _banner_checked_at.update(dict.fromkeys(missing, now))
     try:
         async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
             response = await client.get("https://overwatch.blizzard.com/en-us/news/")
@@ -397,7 +402,7 @@ async def ensure_season_banners(seasons):
                     continue
                 year, season = int(date_match[1]), int(number[1])
                 # 2026 restarted public season numbering; Dashen continues at 21.
-                if year == 2026 and 'reign of talon' in title.lower():
+                if year == 2026 and re.search(r'reign of talon|\boverwatch\s+season\b', title, re.I):
                     season += 20
                 elif year >= 2026:
                     continue
