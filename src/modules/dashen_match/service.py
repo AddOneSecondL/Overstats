@@ -491,6 +491,7 @@ class DashenMatchModule:
                 data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
                 analysis_image = render_analysis_report(
                     data,
+                    match_data=detail_root,
                     target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),
                     risk_status=target_risk_status,
                     map_name=map_name_for_match(detail_root),

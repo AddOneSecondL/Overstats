@@ -1544,9 +1544,30 @@ def _comparison_tone(text: str) -> str:
     return "even"
 
 
+_TEAM_COLUMNS = (("消灭", "kill"), ("伤害", "heroDamage"), ("治疗", "cure"),
+                 ("助攻", "assist"), ("死亡", "death"))
+
+
+def match_team_averages(match_data):
+    """Keep all participants, including backfills, independent of simulated slots."""
+    rows = []
+    for side in ("teammateList", "enemyList"):
+        players = match_data.get(side) or []
+        averages = []
+        for _, key in _TEAM_COLUMNS:
+            try:
+                values = [float(player.get(key)) for player in players]
+            except (TypeError, ValueError):
+                values = []
+            averages.append(sum(values) / len(values) if values and all(map(math.isfinite, values)) else None)
+        rows.append((len(players), averages))
+    return rows
+
+
 def render_analysis_report(
     json_data: dict[str, Any],
     *,
+    match_data: Optional[dict[str, Any]] = None,
     target_hero_images: Optional[Sequence[Any]] = None,
     risk_status: Any = None,
     map_name: Optional[str] = None,
@@ -1632,6 +1653,7 @@ def render_analysis_report(
 
     has_ai = json_data.get("has_ai", True)
     lineup = json_data.get("lineup")
+    actual = match_team_averages(match_data) if match_data else None
     red_black = json_data.get("red_black_list") or {}
     if not isinstance(red_black, (dict, str)):
         red_black = {}
@@ -1648,9 +1670,10 @@ def render_analysis_report(
     if not has_ai:
         sections = [item for item in sections if item["type"] in ("carry_index", "attributes")]
         sections[-1]["title"] = "团队属性"
-    if lineup:
-        sections.extend([{"type": "lineup", "title": "阵容评价"},
-                         {"type": "swaps", "title": "我方更换建议"}])
+    if lineup or actual:
+        sections.append({"type": "lineup", "title": "阵容评价"})
+        if lineup:
+            sections.append({"type": "swaps", "title": "我方更换建议"})
     elif "lineup" in json_data:
         sections.append({"type": "text", "title": "阵容评价",
                          "segments": [("韩国 Nexon 守望先锋官网暂无可用的本场阵容数据。", muted_color)]})
@@ -1845,11 +1868,39 @@ def render_analysis_report(
             y = draw_rich([("综合评价：", muted_color), (section["evaluation"], body_color)], y, dry)
         return y + 15
 
+    def draw_comparison(y: int, dry: bool) -> int:
+        blocks = []
+        if lineup:
+            blocks.append(("历史场均", [(None, values) for values in lineup["stats"]]))
+        if actual:
+            blocks.append(("本场人均", actual))
+        for title, rows in blocks:
+            if not dry:
+                draw.rectangle((padding - 6, y, width - padding + 6, y + 32), fill=(38, 45, 53))
+                _draw_mixed(draw, (padding, y + 4), title, 18, body_color)
+                for i, (label, _) in enumerate(_TEAM_COLUMNS):
+                    _draw_mixed(draw, (padding + 120 + i * 120, y + 4), label, 18, muted_color)
+                for row, (count, values) in enumerate(rows):
+                    color = (135, 206, 250) if row == 0 else (255, 120, 99)
+                    team = ("我方", "敌方")[row]
+                    if count is not None:
+                        team += f"·{count}人"
+                    top = y + 41 + row * 36
+                    _draw_mixed(draw, (padding, top), team, 18, color)
+                    for i, value in enumerate(values):
+                        text = f"{value:,.1f}" if value is not None else "—"
+                        _draw_mixed(draw, (padding + 120 + i * 120, top), text, 19, color)
+            y += 120
+        return y
+
     def draw_lineup(y: int, dry: bool) -> int:
+        if not lineup:
+            y = draw_rich([("韩国 Nexon 守望先锋官网历史数据暂不可用。", muted_color)], y, dry, padding)
+            return draw_comparison(y + 6, dry)
         for note in lineup.get("notes", []):
             y = draw_rich([(note, highlight_color)], y, dry, padding, width - 2 * padding) + 5
         if dry:
-            return y + 260
+            return draw_comparison(y + 136, dry)
         blue, red = (135, 206, 250), (255, 120, 99)
         scope = (lineup.get("map_name") or "本场地图") if lineup["mapped"] else "回退至全部地图"
         _draw_mixed(draw, (padding, y), f"数据来源：韩国 Nexon 守望先锋官网  /  竞技全段位  /  {scope}", 17, muted_color)
@@ -1864,13 +1915,7 @@ def render_analysis_report(
             if i == 2 and not lineup["mapped"]:
                 value_text = "—"
             _draw_mixed(draw, (padding + i * 235, y + 92), f"{label}  {value_text}", 19, body_color)
-        for i, label in enumerate(("场均", "消灭", "伤害", "治疗", "助攻", "死亡")):
-            x = padding + i * 119
-            _draw_mixed(draw, (x, y + 136), label, 18, muted_color)
-            for row, color in enumerate((blue, red)):
-                text = f"{lineup['stats'][row][i-1]:,.1f}" if i else ("我方", "敌方")[row]
-                _draw_mixed(draw, (x, y + 173 + row * 38), text, 19, color)
-        return y + 260
+        return draw_comparison(y + 136, dry)
 
     def draw_swaps(y: int, dry: bool) -> int:
         bans = lineup["bans"]
