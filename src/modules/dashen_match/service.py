@@ -475,7 +475,7 @@ class DashenMatchModule:
                 analysis, lineup = await asyncio.gather(
                     self._build_ai_analysis(match_data=detail_root, all_player_details=player_details,
                                             target_id=target_id),
-                    team_report(detail_root, is_competitive_match, proxy),
+                    team_report(detail_root, is_competitive_match, proxy, detail.source_match or source_match),
                     return_exceptions=True,
                 )
                 data = analysis.get("json") if isinstance(analysis, dict) else None
@@ -989,6 +989,8 @@ class DashenMatchModule:
         summary_text = generate_match_summary_text(match_data, target_id)
         detailed_text = generate_detailed_stats_text(all_player_details, target_id)
         score_bundle = calculate_match_scores(match_data)
+        carry = build_carry_index_data(match_data)
+        focus_grade = next((row["grade"] for row in carry if row["player_id"] == target_id), "—")
         persona_prompt = str(getattr(app_config, "ANALYSIS_PERSONA_PROMPT", "") or "").strip()
         if persona_prompt:
             persona_prompt = persona_prompt.format(
@@ -1012,7 +1014,7 @@ class DashenMatchModule:
 4. 比较双方同职责，兼顾英雄机制和出场时间。重装看生存、目标争夺及进攻贡献，格挡能力因英雄而异；输出结合伤害、最终击杀、单杀和死亡；支援结合治疗、存活、进攻和专属技能数据，治疗量受队伍承伤影响。人数不等不直接比总量，同英雄时长悬殊不比累计值。
 
 【写作与评分】
-- general_summary 点名焦点最突出的贡献或短板，引用具体数字和比较对象。综合至少两个可用指标，兼顾反面证据。S 多项显著领先且代价小，A 明显正贡献，B 接近同位或优缺点相抵，C 明显落后，D 多项严重落后且缺少补偿。胜负不直接定级。证据不足暂给 B 并说明。
+- general_summary 点名焦点最突出的贡献或短板，引用具体数字和比较对象。综合至少两个可用指标，兼顾反面证据。焦点评级已按今日总结规则计算为 {focus_grade}，不得自行改级。若为“—”则表示数据不足，不推测等级。
 - key_to_win_loss 只写一个最有依据的双方差距，给出双方数值，表述为可能影响。平局写僵持点，无法判断就说明缺什么。
 - mvp_or_potg 从双方选有数据支持的亮点或短板，不强找背锅位，不宣称官方全场最佳。role_comparison 按坦克、输出、辅助各一句，给出可核对的对比，缺位或无法比较时直说。outstanding_performance 补充不同的个人亮点或反差。
 - summary 概括比赛。evaluation 只解释队友方抗压、协作、进攻及整场比赛质量的估算分，不能当作焦点个人能力或评分依据。extra 给出一条与数据相关的建议。输出前核对姓名、数字、方向和评级是否一致。
@@ -1020,7 +1022,7 @@ class DashenMatchModule:
 【输出 JSON 模板】
 {{
   "player_id": {json.dumps(target_id, ensure_ascii=False)},
-  "score": "S/A/B/C/D",
+  "score": "{focus_grade}",
   "general_summary": "一句话核心总结",
   "key_to_win_loss": "最值得关注的一项差距",
   "red_black_list": {{
@@ -1072,7 +1074,8 @@ class DashenMatchModule:
             if parsed:
                 parsed["player_id"] = target_id
                 parsed["attribute_scores"] = score_bundle
-                parsed["carry_index_data"] = build_carry_index_data(match_data)
+                parsed["score"] = focus_grade
+                parsed["carry_index_data"] = carry
                 return {
                     "json": parsed,
                     "footer_source": "AI锐评",

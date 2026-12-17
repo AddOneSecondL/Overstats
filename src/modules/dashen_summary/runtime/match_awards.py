@@ -71,6 +71,10 @@ def compare(record, references, minimum, *, lobby=False):
     return weighted / mass, sorted(evidence, key=lambda e: e["score"], reverse=True)
 
 
+def performance_with_result(performance, result):
+    return .95 * performance + .05 * {1: 100, 0: 50}.get(result, 0)
+
+
 def grade(score):
     if score is None:
         return "—"
@@ -138,7 +142,7 @@ def select_awards(records, history):
             source, result = "session", compare(record, references, 2)
         if result:
             performance, evidence = result
-            score = .95 * performance + .05 * {1: 100, 0: 50}.get(record["result"], 0)
+            score = performance_with_result(performance, record["result"])
             candidate = dict(record, score=score, evidence=evidence, sample_count=(record.get("season_baseline") or {}).get("sample_count",0) if source=="season" else len(references), source=source)
             evaluated.append(candidate)
             priority = {"lobby": 2, "season": 1, "session": 0}

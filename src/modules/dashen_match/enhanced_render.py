@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..map_modes import draw_map_mode_icon
+from ..dashen_summary.runtime import match_awards
 
 from ..subroles import draw_subrole_badge, get_subrole
 
@@ -1442,36 +1443,70 @@ def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], t
     return "\n".join(lines)
 
 
+def performance_score(player: dict[str, Any], time_coef: float) -> int:
+    total_damage = float(player.get("heroDamage", 0) or 0)
+    total_healing = float(player.get("cure", 0) or 0)
+    total_blocked = float(player.get("resistDamage", 0) or 0)
+    total_kill = float(player.get("kill", 0) or 0)
+    total_final_blows = float(_match_stat(player, "finalHit") or 0)
+    total_solo_kills = float(player.get("soloKills", 0) or 0)
+    total_assist = float(player.get("assist", 0) or 0)
+    total_healing_taken = float(player.get("healingTaken", 0) or 0)
+    total_damage_taken = float(player.get("damageTaken", 0) or 0)
+    total_death = float(player.get("death", 0) or 0)
+
+    score = (
+        (total_damage + total_healing + (total_blocked / 10.0))
+        + (total_kill * 200.0)
+        + (total_final_blows * 200.0)
+        + (total_solo_kills * 300.0)
+        + (total_assist * 50.0)
+        + (total_healing_taken * -0.3)
+        + (total_damage_taken * 0.3)
+        - (total_death * 200.0)
+    ) / time_coef
+    return int(round(score))
+
+
+def _lobby_grades(match_data, config):
+    """Apply today's summary comparison to each participant, from their team's perspective."""
+    roles = {"tank": "Tank", "dps": "Damage", "damage": "Damage", "offense": "Damage",
+             "healer": "Support", "support": "Support"}
+    seconds = float(match_data.get("gameTimeSec") or 0)
+    result = int(match_data.get("matchRet") or 0)
+    lobby = []
+    for side, outcome in (("teammateList", result), ("enemyList", -result)):
+        for player in match_data.get(side) or []:
+            hero = _resolve_player_hero(config, player)
+            role = roles.get(str(hero.get("roleType") or "").lower())
+            lobby.append((player, outcome, {"role": role, "rates": match_awards.rates(player, seconds)}))
+
+    grades = {}
+    for player, outcome, record in lobby:
+        main = max((h for h in player.get("heroList") or [] if isinstance(h, dict)),
+                   key=lambda h: float(h.get("userTimeSec") or 0), default={})
+        role = record["role"]
+        if float(main.get("userTimeSec") or 0) > 0:
+            primary = _resolve_player_hero(config, main)
+            role = roles.get(str(primary.get("roleType") or "").lower(), role)
+        peers = [ref for other, _, ref in lobby if ref["role"] == role and other is not player
+                 and (player.get("bnetId") is None or str(other.get("bnetId")) != str(player["bnetId"]))]
+        comparison = match_awards.compare(dict(record, role=role), peers, 1, lobby=True)
+        score = match_awards.performance_with_result(comparison[0], outcome) if comparison else None
+        grades[id(player)] = match_awards.grade(score)
+    return grades
+
+
 def build_carry_index_data(match_data: dict[str, Any]) -> list[dict[str, Any]]:
     config = _load_ow_config()
     game_time = float(match_data.get("gameTimeSec") or 600 or 600)
     time_coef = max(1.0, game_time) / 600.0
+    grades = _lobby_grades(match_data, config)
     carry_index_data: list[dict[str, Any]] = []
 
     for team_label, player_list in (("teammate", match_data.get("teammateList", [])), ("enemy", match_data.get("enemyList", []))):
         for player in player_list or []:
-            total_damage = float(player.get("heroDamage", 0) or 0)
-            total_healing = float(player.get("cure", 0) or 0)
-            total_blocked = float(player.get("resistDamage", 0) or 0)
-            total_kill = float(player.get("kill", 0) or 0)
-            total_final_blows = float(_match_stat(player, "finalHit") or 0)
-            total_solo_kills = float(player.get("soloKills", 0) or 0)
-            total_assist = float(player.get("assist", 0) or 0)
-            total_healing_taken = float(player.get("healingTaken", 0) or 0)
-            total_damage_taken = float(player.get("damageTaken", 0) or 0)
-            total_death = float(player.get("death", 0) or 0)
-
-            score = (
-                (total_damage + total_healing + (total_blocked / 10.0))
-                + (total_kill * 200.0)
-                + (total_final_blows * 200.0)
-                + (total_solo_kills * 300.0)
-                + (total_assist * 50.0)
-                + (total_healing_taken * -0.3)
-                + (total_damage_taken * 0.3)
-                - (total_death * 200.0)
-            ) / time_coef
-
+            score = performance_score(player, time_coef)
             hero_info = _resolve_player_hero(config, player)
             hero_icon = _load_icon_rgba(_hero_icon_url(hero_info, player), size=(24, 24))
             carry_index_data.append(
@@ -1479,7 +1514,9 @@ def build_carry_index_data(match_data: dict[str, Any]) -> list[dict[str, Any]]:
                     "name": (str(player.get("name") or "").split("#", 1)[0].strip()
                              or str(player.get("bnetId") or "未知")),
                     "team": team_label,
-                    "score": int(round(score)),
+                    "player_id": str(player.get("name") or player.get("bnetId") or "").strip(),
+                    "grade": grades[id(player)],
+                    "score": score,
                     "icon": hero_icon,
                     "risk_status": player.get("riskStatus") or player.get("risk_status"),
                 }
@@ -1635,6 +1672,9 @@ def render_analysis_report(
         if not dry:
             draw.rectangle((padding, y + 3, padding + 5, y + 29), fill=accent_color)
             draw.text((padding + 18, y), section["title"], font=font_sub, fill=accent_color)
+            if section["type"] == "carry_index":
+                hint = "字母为同职责评级，按表现分排序"
+                _draw_mixed(draw, (width - padding - _mixed_width(draw, hint, 16), y + 7), hint, 16, muted_color)
         return y + 45
 
     def draw_score(section: dict[str, Any], y: int, dry: bool) -> int:
@@ -1724,7 +1764,11 @@ def render_analysis_report(
         max_score = max(1, max(abs(int(item.get("score", 0))) for item in carry_data))
         rank_font = _font_num_display(15)
         value_font = _font_num_display(16)
+        grade_font = _font_chinese(20)
+        grade_colors = {k: tuple(int(c * .65 + 255 * .35) for c in rgb[:3]) for k, rgb in score_colors.items()}
         for rank, item in enumerate(carry_data, 1):
+            row_color = (43, 47, 52) if rank % 2 else (13, 16, 19)
+            draw.rectangle((padding - 8, y - 5, width - padding + 8, y + 29), fill=row_color)
             name_x = padding + 60
             item_badge_width, _, _ = measure_risk_status_badge(
                 draw, item.get("risk_status"), font=font_risk, compact=True, padding_x=5, padding_y=2, max_width=80,
@@ -1749,14 +1793,17 @@ def render_analysis_report(
             if item.get("icon") is not None:
                 image.paste(item["icon"], (padding + 20, y + 2), item["icon"])
             score_val = int(item.get("score", 0))
-            bar_x = padding + 240
+            grade = item.get("grade", "—")
+            draw.text((padding + 248, y + 12), grade, font=grade_font,
+                      fill=grade_colors.get(grade, muted_color), anchor="mm")
+            bar_x = padding + 270
             bar_y = y + 4
-            bar_w = 380
-            draw.rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + 16], fill=(50, 55, 60, 255))
+            bar_w = 350
+            draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + 16], radius=8, fill=(64, 70, 77))
             fill_w = int(bar_w * abs(score_val) / max_score)
             if fill_w > 0:
                 fill_color = (135, 206, 250, 255) if item.get("team") == "teammate" else (255, 99, 71, 255)
-                draw.rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], fill=fill_color)
+                draw.rounded_rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], radius=min(8, fill_w // 2), fill=fill_color)
             # One right-aligned column, so the numbers no longer chase the bar ends.
             draw.text((width - padding, bar_y + 8), str(score_val), font=value_font, fill=body_color, anchor="rm")
             y += 35
@@ -1780,7 +1827,7 @@ def render_analysis_report(
                 draw.text((padding + 190, y + 12), str(value), font=_font_num_display(20), fill=body_color, anchor="rm")
                 bar_x = padding + 220
                 bar_y = y + 4
-                draw.rectangle([bar_x, bar_y, bar_x + 360, bar_y + 16], fill=(50, 55, 60, 255))
+                draw.rounded_rectangle([bar_x, bar_y, bar_x + 360, bar_y + 16], radius=8, fill=(50, 55, 60, 255))
                 fill_w = int(360 * value / 100)
                 if value < 40:
                     fill_color = (235, 87, 87, 255)
@@ -1789,7 +1836,7 @@ def render_analysis_report(
                 else:
                     fill_color = (39, 174, 96, 255)
                 if fill_w > 0:
-                    draw.rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], fill=fill_color)
+                    draw.rounded_rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], radius=min(8, fill_w // 2), fill=fill_color)
                 # Gaps at 25/50/75 give the bar a scale.
                 for step in (90, 180, 270):
                     draw.line((bar_x + step, bar_y, bar_x + step, bar_y + 16), fill=(20, 25, 30, 255), width=2)
@@ -1799,17 +1846,19 @@ def render_analysis_report(
         return y + 15
 
     def draw_lineup(y: int, dry: bool) -> int:
+        for note in lineup.get("notes", []):
+            y = draw_rich([(note, highlight_color)], y, dry, padding, width - 2 * padding) + 5
         if dry:
             return y + 260
         blue, red = (135, 206, 250), (255, 120, 99)
-        scope = "本场地图" if lineup["mapped"] else "全部地图"
+        scope = (lineup.get("map_name") or "本场地图") if lineup["mapped"] else "回退至全部地图"
         _draw_mixed(draw, (padding, y), f"数据来源：韩国 Nexon 守望先锋官网  /  竞技全段位  /  {scope}", 17, muted_color)
         rate = lineup["rate"]
         _draw_mixed(draw, (padding, y + 34), f"我方预计胜率  {rate:.1f}%", 24, blue)
         _draw_mixed(draw, (width - padding - 180, y + 37), f"敌方  {100-rate:.1f}%", 21, red)
         split = padding + int((width - 2 * padding) * rate / 100)
-        draw.rectangle((padding, y + 74, split - 2, y + 81), fill=blue)
-        draw.rectangle((split + 2, y + 74, width - padding, y + 81), fill=red)
+        draw.rounded_rectangle((padding, y + 74, split - 2, y + 81), radius=4, fill=blue)
+        draw.rounded_rectangle((split + 2, y + 74, width - padding, y + 81), radius=4, fill=red)
         for i, (label, value) in enumerate(zip(("克制", "协同", "地图"), lineup["factors"])):
             value_text = f"{value:+.1f}%" if abs(value) >= .05 else "0.0%"
             if i == 2 and not lineup["mapped"]:

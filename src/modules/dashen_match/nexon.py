@@ -11,6 +11,7 @@ from statistics import fmean
 from tempfile import NamedTemporaryFile
 
 from curl_cffi.requests import AsyncSession
+from .enhanced_render import performance_score
 from .render import _find_map, _load_ow_config, _resolve_player_hero
 
 _CACHE_DIR = Path(__file__).resolve().parents[3] / "cache" / "nexon"
@@ -97,15 +98,19 @@ def evaluate(teams, catalog, heroes, pairs, mapped, competitive):
         return 100 * (h["wrWin"] / h["wrW"] - ref["wrWin"] / ref["wrW"])
 
     def synergy(team):
+        if len(team) < 2:
+            return 0
         return fmean(effects.get((1, a, b), 0) for a, b in combinations(team, 2))
 
     def counter(team, opponents):
         return fmean(effects.get((2, a, b), 0) for a, b in product(team, opponents))
 
+    coverage = .45 + .55 * (len(ally) + len(enemy)) / 10
+
     def predict(team):
         factors = (counter(team, enemy), synergy(team) - synergy(enemy),
                    sum(map(map_bonus, team)) - sum(map(map_bonus, enemy)))
-        rate = 100 / (1 + math.exp(-sum(factors) / 25))
+        rate = 100 / (1 + math.exp(-sum(factors) * coverage / 25))
         return max(10, min(90, rate)), factors
 
     rate, factors = predict(ally)
@@ -132,19 +137,78 @@ def evaluate(teams, catalog, heroes, pairs, mapped, competitive):
                 bans=[name for name, _ in sorted(threats, key=lambda x: -x[1])[:5]] if competitive else None)
 
 
-async def team_report(match, competitive, proxy):
+# Team Builder groups seasonal variants under one ID per map.
+_MAP_IDS = {
+    "0x080000000000" + suffix for suffix in (
+        "00D4 0184 01D4 02AF 02C3 04B7 05BB 0662 066D 068D 069E 0756 075E 07E2 "
+        "0827 0871 0938 0A44 0AEB 0B34 0B4C 0C85 0CF2 0D3E 0E13 0D53 0EB2 "
+        "0EC0 13BA 102C 0F35"
+    ).split()
+}
+
+
+def _current_map(config, match, source):
+    guid = match.get("mapGuid") or source.get("mapGuid")
+    maps = config.get("mapList", [])
+    current = _find_map(config, guid) or next(
+        (m for m in maps if guid and m.get("id") == guid), {})
+    name = current.get("name") or match.get("mapName") or source.get("mapName")
+    canonical = next((m for m in maps if name and m.get("name") == name
+                      and m.get("id") in _MAP_IDS), current)
+    return canonical.get("id"), name
+
+
+def _select_team(players, config, coef):
+    slots = {"tank": 1, "dps": 2, "healer": 2}
+    ranked = sorted(players, key=lambda p: performance_score(p, coef), reverse=True) if len(players) > 5 else players
+    selected, spare, seen = [], [], set()
+    for player in ranked:
+        hero = _resolve_player_hero(config, player)
+        if not hero.get("id"):
+            continue
+        key = int(hero["id"], 16)
+        if key in seen:
+            continue
+        seen.add(key)
+        role = hero.get("roleType")
+        if slots.get(role, 0):
+            slots[role] -= 1
+            selected.append(key)
+        else:
+            spare.append(key)
+    # For open queue, fill vacancies with real heroes from the same team.
+    return selected + spare[:5 - len(selected)]
+
+
+def _prepare_teams(match, config, source):
+    rosters = [match.get(side) or [] for side in ("teammateList", "enemyList")]
+    mode = str(source.get("gameMode") or match.get("gameMode") or "").lower()
+    known_five = mode.endswith(("preset", "open")) or mode in ("quickplay", "competitive") or "5v5" in mode
+    inferred = not known_five and not mode.endswith("v6") and min(map(len, rosters)) >= 6
+    six = mode.endswith("v6") or inferred
+    notes = []
+    if any(len(team) > (6 if six else 5) for team in rosters):
+        notes.append("疑似退出或补位：同职责超员时，优先保留全场表现评分更高的玩家。")
+    if six:
+        prefix = "推定 " if inferred else ""
+        notes.append(prefix + "6v6 转 5v5：按 1 坦 2 输出 2 辅助，超员位取高分。")
+    coef = max(1, float(match.get("gameTimeSec") or 600)) / 600
+    teams = [_select_team(team, config, coef) for team in rosters]
+    if any(len(team) < 5 for team in teams):
+        notes.append(f"去重后可识别英雄不足，按我方 {len(teams[0])} 人、敌方 {len(teams[1])} 人估算。")
+    return teams, notes
+
+
+async def team_report(match, competitive, proxy, source=None):
     candidates = (proxy, os.getenv("HTTPS_PROXY"), os.getenv("ALL_PROXY"), os.getenv("HTTP_PROXY"))
     proxy = next((url.strip() for url in candidates if url and url.strip()), None)
     try:
         config = _load_ow_config()
         catalog = {int(h["id"], 16): h for h in config["heroList"] if h.get("id")}
-        teams = []
-        for side in ("teammateList", "enemyList"):
-            team = [int(_resolve_player_hero(config, p)["id"], 16) for p in match[side]]
-            if len(team) != 5 or len(set(team)) != 5:
-                return None
-            teams.append(team)
-        map_id = _find_map(config, match.get("mapGuid")).get("id")
+        teams, notes = _prepare_teams(match, config, source or {})
+        if not all(teams):
+            return None
+        map_id, map_name = _current_map(config, match, source or {})
         # Only use a direct connection when no proxy was configured.
         async with AsyncSession(proxy=proxy, impersonate="chrome", timeout=7, trust_env=False) as client:
             calls = [_rows(client, "heroes"), _rows(client, "pairs")]
@@ -155,7 +219,10 @@ async def team_report(match, competitive, proxy):
             if isinstance(result, Exception):
                 raise result
         mapped = results[2] if map_id and isinstance(results[2], list) else None
-        return evaluate(teams, catalog, *results[:2], mapped, competitive)
+        report = evaluate(teams, catalog, *results[:2], mapped, competitive)
+        if report:
+            report.update(notes=notes, map_name=map_name)
+        return report
     except Exception as exc:
         logging.getLogger("overstats").warning("Nexon team builder unavailable (%s)", type(exc).__name__)
         return None
