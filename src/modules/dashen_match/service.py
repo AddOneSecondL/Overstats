@@ -30,6 +30,7 @@ except ModuleNotFoundError:
 from ..analysis_common import build_async_client as build_analysis_async_client
 from ..analysis_common import get_analysis_proxy
 
+from .nexon import team_report
 from .enhanced_render import (
     build_carry_index_data,
     build_target_hero_icons,
@@ -469,26 +470,35 @@ class DashenMatchModule:
             waterfall = decorate_rendered_image_header(waterfall, query_full_id, **waterfall_header_kwargs)
             replies.append(_image_reply(waterfall))
             if analyze:
-                analysis_result = await self._build_ai_analysis(
-                    match_data=detail_root,
-                    all_player_details=player_details,
-                    target_id=target_id,
+                proxy = ((getattr(app_config, "DASHEN_INTERNATIONAL_PROXY", "") or "").strip()
+                         or getattr(app_config, "ANALYSIS_PROXY", ""))
+                analysis, lineup = await asyncio.gather(
+                    self._build_ai_analysis(match_data=detail_root, all_player_details=player_details,
+                                            target_id=target_id),
+                    team_report(detail_root, is_competitive_match, proxy),
+                    return_exceptions=True,
                 )
-                if analysis_result.get("json") is not None:
-                    json_data = dict(analysis_result["json"])
-                    json_data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
-                    analysis_image = render_analysis_report(
-                        json_data,
-                        target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),
-                        risk_status=target_risk_status,
-                        map_name=map_name_for_match(detail_root),
-                        map_icon_img=map_icon_image_for_match(detail_root),
-                        match_result=self._match_result_text(detail_root),
-                        footer_source=analysis_result.get("footer_source"),
-                    )
-                    replies.append(_image_reply(analysis_image))
-                else:
-                    replies.append(_text_reply(analysis_result.get("fallback_text") or "AI锐评暂不可用。"))
+                data = analysis.get("json") if isinstance(analysis, dict) else None
+                has_ai = bool(data and not data.get("error") and any(
+                    isinstance(data.get(key), str) and data[key].strip()
+                    for key in ("general_summary", "summary", "key_to_win_loss", "evaluation")
+                ))
+                if not has_ai:
+                    data = {"attribute_scores": calculate_match_scores(detail_root),
+                            "carry_index_data": build_carry_index_data(detail_root)}
+                data["has_ai"] = has_ai
+                data["lineup"] = lineup if isinstance(lineup, dict) else None
+                data["generated_at"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+                analysis_image = render_analysis_report(
+                    data,
+                    target_hero_images=build_target_hero_icons(focus_detail["heroList"], size=40),
+                    risk_status=target_risk_status,
+                    map_name=map_name_for_match(detail_root),
+                    map_icon_img=map_icon_image_for_match(detail_root),
+                    match_result=self._match_result_text(detail_root),
+                    footer_source=analysis.get("footer_source") if has_ai else None,
+                )
+                replies.append(_image_reply(analysis_image))
         else:
             detail_image = render_player_hero_detail(
                 query_full_id,
@@ -1045,7 +1055,7 @@ class DashenMatchModule:
         api_key = _sanitize_api_key(getattr(app_config, "ANALYSIS_API_KEY", ""))
 
         if not base_url or not api_key:
-            return {"fallback_text": "AI锐评未配置 ANALYSIS_BASE_URL / ANALYSIS_API_KEY。"}
+            return {}
 
         model = _analysis_model_for_base_url(base_url)
         try:
@@ -1067,9 +1077,9 @@ class DashenMatchModule:
                     "json": parsed,
                     "footer_source": "AI锐评",
                 }
-            return {"fallback_text": f"AI锐评生成失败。错误：invalid json ({model})"}
-        except Exception as exc:
-            return {"fallback_text": f"AI锐评生成失败。错误：{type(exc).__name__}: {exc}"}
+            return {}
+        except Exception:
+            return {}
 
     def _chat_completion_url(self, base_url: str) -> str:
         base = str(base_url or "").rstrip("/")

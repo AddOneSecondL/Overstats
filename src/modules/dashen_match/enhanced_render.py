@@ -267,7 +267,7 @@ def decorate_rendered_image_header(
     )
 
 
-def _load_icon_rgba(url: str, *, size: tuple[int, int]) -> Any:
+def _load_icon_rgba(url: str, *, size: Optional[tuple[int, int]]) -> Any:
     from PIL import Image
 
     path = _cached_path_for_url(url, ("heroes", "misc", "maps", "perk", "hero_perks"))
@@ -277,7 +277,8 @@ def _load_icon_rgba(url: str, *, size: tuple[int, int]) -> Any:
         return None
     try:
         with Image.open(path) as raw_icon:
-            return _resize_image(raw_icon.convert("RGBA"), size)
+            icon = raw_icon.convert("RGBA")
+            return _resize_image(icon, size) if size else icon
     except Exception:
         return None
 
@@ -1475,7 +1476,8 @@ def build_carry_index_data(match_data: dict[str, Any]) -> list[dict[str, Any]]:
             hero_icon = _load_icon_rgba(_hero_icon_url(hero_info, player), size=(24, 24))
             carry_index_data.append(
                 {
-                    "name": str(player.get("name") or "未知").split("#", 1)[0],
+                    "name": (str(player.get("name") or "").split("#", 1)[0].strip()
+                             or str(player.get("bnetId") or "未知")),
                     "team": team_label,
                     "score": int(round(score)),
                     "icon": hero_icon,
@@ -1591,7 +1593,11 @@ def render_analysis_report(
             y += line_h
         return y
 
-    red_black = json_data.get("red_black_list", {})
+    has_ai = json_data.get("has_ai", True)
+    lineup = json_data.get("lineup")
+    red_black = json_data.get("red_black_list") or {}
+    if not isinstance(red_black, (dict, str)):
+        red_black = {}
     sections: list[dict[str, Any]] = [
         {"type": "score", "title": "焦点玩家", "id": json_data.get("player_id", "未知"), "score": json_data.get("score", "N/A")},
         {"type": "text", "title": "一句话总结", "segments": [(json_data.get("general_summary", ""), body_color)]},
@@ -1602,6 +1608,15 @@ def render_analysis_report(
         {"type": "attributes", "title": "团队属性与综合评价", "attr": json_data.get("attribute_scores", {}), "evaluation": json_data.get("evaluation", "")},
         {"type": "text", "title": "EXTRA", "segments": [(json_data.get("extra", ""), body_color)]},
     ]
+    if not has_ai:
+        sections = [item for item in sections if item["type"] in ("carry_index", "attributes")]
+        sections[-1]["title"] = "团队属性"
+    if lineup:
+        sections.extend([{"type": "lineup", "title": "阵容评价"},
+                         {"type": "swaps", "title": "我方更换建议"}])
+    elif "lineup" in json_data:
+        sections.append({"type": "text", "title": "阵容评价",
+                         "segments": [("韩国 Nexon 守望先锋官网暂无可用的本场阵容数据。", muted_color)]})
     # Sections the model left empty only add a heading over "无"; skip them.
     sections = [
         section for section in sections
@@ -1620,13 +1635,6 @@ def render_analysis_report(
         if not dry:
             draw.rectangle((padding, y + 3, padding + 5, y + 29), fill=accent_color)
             draw.text((padding + 18, y), section["title"], font=font_sub, fill=accent_color)
-            if section["type"] == "carry_index" and section["data"]:
-                legend_x = width - padding
-                for label, color in (("敌方", (255, 99, 71, 255)), ("我方", (135, 206, 250, 255))):
-                    legend_x -= _mixed_width(draw, label, 16)
-                    _draw_mixed(draw, (legend_x, y + 7), label, 16, muted_color)
-                    draw.rectangle((legend_x - 20, y + 10, legend_x - 8, y + 22), fill=color)
-                    legend_x -= 34
         return y + 45
 
     def draw_score(section: dict[str, Any], y: int, dry: bool) -> int:
@@ -1721,11 +1729,18 @@ def render_analysis_report(
             item_badge_width, _, _ = measure_risk_status_badge(
                 draw, item.get("risk_status"), font=font_risk, compact=True, padding_x=5, padding_y=2, max_width=80,
             )
-            name_width_limit = max(38, 180 - (item_badge_width + 7 if item_badge_width else 0))
-            item_name = _fit_text(draw, str(item.get("name", "")), font_text, name_width_limit)
+            name_width_limit = max(38, 168 - (item_badge_width + 7 if item_badge_width else 0))
+            item_name = str(item.get("name", ""))
+            name_size = text_size
+            while name_size > 16 and _mixed_width(draw, item_name, name_size) > name_width_limit:
+                name_size -= 1
+            if _mixed_width(draw, item_name, name_size) > name_width_limit:
+                while item_name and _mixed_width(draw, item_name + "...", name_size) > name_width_limit:
+                    item_name = item_name[:-1]
+                item_name += "..."
             draw.text((padding + 12, y + 13), str(rank), font=rank_font,
                       fill=accent_color if rank <= 3 else muted_color, anchor="rm")
-            name_w = _draw_mixed(draw, (name_x, y), item_name, text_size, body_color)
+            name_w = _draw_mixed(draw, (name_x, y + (text_size - name_size) // 2), item_name, name_size, body_color)
             if item_badge_width:
                 draw_risk_status_badge(
                     draw, name_x + name_w + 5, y + 1, item.get("risk_status"), font=font_risk,
@@ -1779,8 +1794,78 @@ def render_analysis_report(
                 for step in (90, 180, 270):
                     draw.line((bar_x + step, bar_y, bar_x + step, bar_y + 16), fill=(20, 25, 30, 255), width=2)
             y += 45
-        y = draw_rich([("综合评价：", muted_color), (section["evaluation"], body_color)], y, dry)
+        if section["evaluation"]:
+            y = draw_rich([("综合评价：", muted_color), (section["evaluation"], body_color)], y, dry)
         return y + 15
+
+    def draw_lineup(y: int, dry: bool) -> int:
+        if dry:
+            return y + 260
+        blue, red = (135, 206, 250), (255, 120, 99)
+        scope = "本场地图" if lineup["mapped"] else "全部地图"
+        _draw_mixed(draw, (padding, y), f"数据来源：韩国 Nexon 守望先锋官网  /  竞技全段位  /  {scope}", 17, muted_color)
+        rate = lineup["rate"]
+        _draw_mixed(draw, (padding, y + 34), f"我方预计胜率  {rate:.1f}%", 24, blue)
+        _draw_mixed(draw, (width - padding - 180, y + 37), f"敌方  {100-rate:.1f}%", 21, red)
+        split = padding + int((width - 2 * padding) * rate / 100)
+        draw.rectangle((padding, y + 74, split - 2, y + 81), fill=blue)
+        draw.rectangle((split + 2, y + 74, width - padding, y + 81), fill=red)
+        for i, (label, value) in enumerate(zip(("克制", "协同", "地图"), lineup["factors"])):
+            value_text = f"{value:+.1f}%" if abs(value) >= .05 else "0.0%"
+            if i == 2 and not lineup["mapped"]:
+                value_text = "—"
+            _draw_mixed(draw, (padding + i * 235, y + 92), f"{label}  {value_text}", 19, body_color)
+        for i, label in enumerate(("场均", "消灭", "伤害", "治疗", "助攻", "死亡")):
+            x = padding + i * 119
+            _draw_mixed(draw, (x, y + 136), label, 18, muted_color)
+            for row, color in enumerate((blue, red)):
+                text = f"{lineup['stats'][row][i-1]:,.1f}" if i else ("我方", "敌方")[row]
+                _draw_mixed(draw, (x, y + 173 + row * 38), text, 19, color)
+        return y + 260
+
+    def draw_swaps(y: int, dry: bool) -> int:
+        bans = lineup["bans"]
+        portraits = {}
+        if not dry:
+            heroes = {h["name"]: h for h in _load_ow_config().get("heroList", []) if h.get("name")}
+
+        def draw_hero(x: int, name: str, gain: Optional[float] = None) -> None:
+            if name not in portraits:
+                url = _hero_icon_url(heroes.get(name, {}))
+                portraits[name] = _load_icon_rgba(url, size=(42, 42)) if url else None
+            icon = portraits[name]
+            if icon is not None:
+                image.alpha_composite(icon, (x, y + 9))
+                x += 49
+            if gain is None:
+                _draw_mixed(draw, (x, y + 17), name, 18, body_color)
+            else:
+                _draw_mixed(draw, (x, y + 6), name, 17, body_color)
+                _draw_mixed(draw, (x, y + 30), f"+{gain:.1f}", 17, (108, 216, 175))
+
+        for index, (hero, options) in enumerate(lineup["swaps"]):
+            if not dry:
+                if index % 2 == 0:
+                    draw.rectangle((padding, y, width - padding, y + 59), fill=(33, 40, 49))
+                draw_hero(padding + 6, hero)
+                draw.line((padding + 161, y + 10, padding + 161, y + 50), fill=(65, 75, 86))
+                if not options:
+                    _draw_mixed(draw, (padding + 180, y + 18), "暂无更优选择", 17, muted_color)
+                for i, (name, gain) in enumerate(options):
+                    draw_hero(padding + 180 + i * 180, name, gain)
+            y += 62
+        if not dry:
+            _draw_mixed(draw, (padding, y + 6), "按展示英雄逐位替换，数值为预计胜率提升的百分点。", 16, muted_color)
+        y += 48
+        if bans is not None:
+            if not dry:
+                _draw_mixed(draw, (padding, y), "Ban 位建议", 22, accent_color)
+                if not bans:
+                    _draw_mixed(draw, (padding, y + 40), "暂无建议", 18, muted_color)
+                for i, name in enumerate(bans):
+                    _draw_mixed(draw, (padding + i * 144, y + 40), f"{i+1}. {name}", 17, body_color)
+            y += 80
+        return y
 
     def draw_sections(dry: bool) -> int:
         y = 110
@@ -1794,6 +1879,10 @@ def render_analysis_report(
                 y = draw_red_black(section, y, dry)
             elif section["type"] == "carry_index":
                 y = draw_carry(section, y, dry)
+            elif section["type"] == "lineup":
+                y = draw_lineup(y, dry)
+            elif section["type"] == "swaps":
+                y = draw_swaps(y, dry)
             elif section["type"] == "attributes":
                 y = draw_attributes(section, y, dry)
             y += 30
@@ -1806,19 +1895,19 @@ def render_analysis_report(
     draw = ImageDraw.Draw(image)
     if map_icon_img is not None:
         target_w, target_h = width, 80
+        # Keep the original scale for small maps and repeat them across the banner.
         orig_w, orig_h = map_icon_img.size
-        ratio = max(target_w / orig_w, target_h / orig_h)
-        new_w, new_h = int(orig_w * ratio), int(orig_h * ratio)
-        resized = _resize_image(map_icon_img, (new_w, new_h))
-        left = (new_w - target_w) // 2
-        top = (new_h - target_h) // 2
-        cropped = resized.crop((left, top, left + target_w, top + target_h))
+        ratio = max(target_h / orig_h, min(1, target_w / orig_w))
+        tile = _resize_image(map_icon_img, (round(orig_w * ratio), round(orig_h * ratio)))
+        cropped = Image.new("RGBA", (target_w, target_h))
+        for x in range(0, target_w, tile.width):
+            cropped.paste(tile, (x, (target_h - tile.height) // 2))
         overlay = Image.new("RGBA", cropped.size, (0, 0, 0, 100))
         image.paste(Image.alpha_composite(cropped.convert("RGBA"), overlay), (0, 0))
     else:
         draw.rectangle([0, 0, width, 80], fill=(235, 126, 21, 255))
 
-    draw.text((padding, 18), ">> AI锐评", font=font_title, fill=(255, 255, 255, 255))
+    draw.text((padding, 18), ">> AI锐评" if has_ai else ">> 对局分析", font=font_title, fill=(255, 255, 255, 255))
     header_text = f"{map_name or '本场对局'} - {match_result or '总览'}"
     draw_map_mode_icon(image, map_name, width - padding - measure(header_text, _font_chinese(22)) - 32, 27, 24)
     draw.text((width - padding - measure(header_text, _font_chinese(22)), 27), header_text, font=_font_chinese(22), fill=(255, 255, 255, 220))
@@ -1836,7 +1925,7 @@ def render_analysis_report(
 def map_icon_image_for_match(match_data: dict[str, Any]) -> Any:
     config = _load_ow_config()
     map_info = _find_map(config, match_data.get("mapGuid"))
-    return _load_icon_rgba(str(map_info.get("icon") or ""), size=(800, 120))
+    return _load_icon_rgba(str(map_info.get("icon") or ""), size=None)
 
 
 def map_name_for_match(match_data: dict[str, Any]) -> str:

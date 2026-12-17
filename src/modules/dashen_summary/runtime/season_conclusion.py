@@ -1267,11 +1267,22 @@ def _build_stats(matches, detail_pairs, resolved_target):
                 main = max(durations, key=lambda item: item[0], default=(0, None))
                 hero = main[1] if main[0] > 0 and main[1] else member.get("heroGuid")
                 lobby.append((member, {"role": _role_label(hero), "rates": _award_rates(member, game_time)}))
-        for player in detail.get("teammateList") or []:
+        received_from = {str(item) for item in me.get("endorserBnetIds") or []}
+        my_id = str(me.get("bnetId") or "")
+        for player in detail.get(side) or []:
             if str(player.get("bnetId")) == str(me.get("bnetId")):
                 continue
             name = _player_name(player, name_map)
             contact = stats["friends" if str(player.get("bnetId")) in friends else "stranger_details"][name]
+            player_id = str(player.get("bnetId") or "")
+            if contact.get("bnet_id") and contact["bnet_id"] != player_id:
+                contact["ambiguous_id"] = True
+            if player_id and my_id:
+                given = any(str(item) == my_id for item in player.get("endorserBnetIds") or [])
+                received = player_id in received_from
+                contact["pair_endorsements"] = contact.get("pair_endorsements", 0) + given + received
+                if given and received:
+                    contact["mutual_games"] = contact.get("mutual_games", 0) + 1
             accumulate_award_metrics(contact, player, game_time)
             if ret not in (0, 1):
                 contact["losses"] = contact.get("losses", 0) + 1
@@ -1387,7 +1398,7 @@ def _build_stats(matches, detail_pairs, resolved_target):
             for player in all_players
             if player.get("bnetId") is not None
         }
-        teammate_ids = {str(player.get("bnetId")) for player in detail.get("teammateList") or []}
+        teammate_ids = {str(player.get("bnetId")) for player in detail.get(side) or []}
 
         for endorser_id in me.get("endorserBnetIds") or []:
             endorser_id = str(endorser_id)
@@ -2309,14 +2320,38 @@ def _carry_ratio(data, baseline):
     return max(0, avg_score / max(1,baseline) * 100 * (1 + .2 * net_rate))
 
 
-def _period_contact_rows(stats):
+def _friend_recommendation(stats):
+    baseline = _carry_baseline(stats)
+
+    def compatibility(item):
+        name, data = item
+        games = data["games"]
+        # Two neutral games temper one-off results. Mutual endorsements get a bonus.
+        results = (data["wins"] - data.get("losses", 0)) / (games + 2)
+        endorsements = data.get("pair_endorsements", 0) + data.get("mutual_games", 0)
+        return (results + endorsements / (games + 1), games, _carry_ratio(data, baseline), name)
+
+    candidates = (
+        (name, data) for name, data in stats["stranger_details"].items()
+        if data.get("games") and data.get("bnet_id") not in (None, "", "0")
+        and not data.get("ambiguous_id") and name and name != "Unknown"
+    )
+    return max(candidates, key=compatibility, default=None)
+
+
+def _period_contact_rows(stats, *, today=False):
     rows = []
     for name, data in stats["friends"].items():
         rows.append(("好友", name, data))
+    recommendation = _friend_recommendation(stats) if today and not rows else None
     for name, data in stats["stranger_details"].items():
+        if recommendation and name == recommendation[0]:
+            continue
         if data.get("games", 0) > 1:
             rows.append(("路人", name, data))
     rows.sort(key=lambda item: (item[2].get("games", 0), item[2].get("wins", 0) / max(1, item[2].get("games", 0))), reverse=True)
+    if recommendation:
+        rows.insert(0, ("好友推荐", *recommendation))
     return rows
 
 
@@ -4309,7 +4344,6 @@ async def _render_period_image(
             f"all_match_count={len(all_matches or []) if isinstance(all_matches, list) else 0}"
         ),
     )
-    contact_rows = _period_contact_rows(stats)
     party_summary_height = _party_summary_height(stats)
     teammate_spotlight_height = _teammate_spotlight_height(stats)
     teammate_awards_height = _teammate_awards_height(stats)
@@ -4323,6 +4357,7 @@ async def _render_period_image(
         "今日测试": "今日总结",
         "本周测试": "本周总结",
     }.get(title_text, title_text)
+    contact_rows = _period_contact_rows(stats, today=visual_title_text == "今日总结")
     period_keys = {_award_key({"match": match}) for match in matches}
     period_players = [
         (match, key, _resolve_me_player_detail(detail, resolved_target))
@@ -4855,10 +4890,10 @@ async def _render_period_image(
             center_y = row_y + row_h // 2
             if idx % 2 == 0:
                 draw.rounded_rectangle((right_inner, row_y, right_end, row_y + row_h), radius=RADIUS_CHIP, fill=with_alpha(C.INK, 10))
-            is_friend = kind == "好友"
-            badge_color = C.WIN if is_friend else C.INFO
-            draw.rounded_rectangle((right_inner + 6, center_y - 9, right_inner + 44, center_y + 9), radius=4, fill=tinted(badge_color, .3))
-            draw.text((right_inner + 25, center_y), kind, font=_load_font(11, bold=True), fill=badge_color, anchor="mm")
+            badge_color = {"好友": C.WIN, "好友推荐": C.ACCENT}.get(kind, C.INFO)
+            badge_width = 58 if kind == "好友推荐" else 38
+            draw.rounded_rectangle((right_inner + 6, center_y - 9, right_inner + 6 + badge_width, center_y + 9), radius=4, fill=tinted(badge_color, .3))
+            draw.text((right_inner + 6 + badge_width // 2, center_y), kind, font=_load_font(11, bold=True), fill=badge_color, anchor="mm")
             name_font = _load_font(16, bold=True)
             risk_font = _load_font(8, bold=True)
             risk_width, risk_height, _ = measure_risk_status_badge(
@@ -4870,7 +4905,7 @@ async def _render_period_image(
                 padding_y=2,
                 max_width=84,
             )
-            name_x_pos = right_inner + 52
+            name_x_pos = right_inner + 14 + badge_width
             portrait = _local_contact_portrait(data.get("hero_usage"))
             if portrait is not None:
                 _paste_hero_icon(canvas, draw, _cover_fit(portrait, (24, 24)), name_x_pos, center_y - 12, 24)
