@@ -1,4 +1,5 @@
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
+from .rank_histogram import draw_rank_histogram, rank_distribution_counts
 from .season_panels import (
     build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, mode_label, rank_panel_height, season_chip,
     season_glow, season_hero_columns, season_hero_height, season_map_wash, season_panel_height,
@@ -39,6 +40,7 @@ from .dashen import (
     ranking_dist2,
     season,
 )
+from .match_awards import team_strength, strength_label
 from .match_awards import compare as _compare_award, rates as _award_rates, select_awards, standout_match_keys, record_key as _award_key, grade as _award_grade, METRICS as AWARD_METRICS
 from .teammate_awards import accumulate_award_metrics, select_teammate_awards
 from .season_baseline import count_info_used_heroes, parse_count_info, hero_baseline, number as _baseline_number
@@ -1107,9 +1109,9 @@ def _calculate_period_carry_score(
     death=0,
 ):
     return (
-        (damage + healing * 0.8 + blocked * 0.15)
+        (damage + healing * 0.8 + blocked * 0.05)
         + (kill * 100)
-        + (final_blows * 200)
+        + (final_blows * 300)
         + (solo_kills * 200)
         + (assist * 75)
         + (healing_taken * -0.1)
@@ -1118,8 +1120,31 @@ def _calculate_period_carry_score(
     )
 
 
+def _today_rank_counts(detail_pairs, period_keys):
+    observations = []
+    for match, detail in detail_pairs:
+        if _award_key({"match": match}) not in period_keys or not mode_label(match).startswith("竞技"):
+            continue
+        root = _detail_root(detail)
+        scores = {}
+        for roster, key in (("teammateList", "team_scores"), ("enemyList", "enemy_scores")):
+            scores[key] = [
+                rank_info_score_to_strength(player.get("rankInfo") or player.get("rank_info"))
+                for player in root.get(roster) or [] if isinstance(player, dict)
+            ]
+        observations.append(scores)
+    return rank_distribution_counts(observations)
+
+
+def _representative_hero(player):
+    ref = player.get("heroGuid") or player.get("heroId")
+    return _canonical_hero_guid(ref) if ref else _champion_hero(player)
+
+
 def _build_stats(matches, detail_pairs, resolved_target):
     stats = {
+        "hero_popularity": Counter(),
+        "strength_samples": [],
         "total": len(matches),
         "wins": 0,
         "ties": 0,
@@ -1205,6 +1230,11 @@ def _build_stats(matches, detail_pairs, resolved_target):
         detail = _detail_root(detail)
         if not detail:
             continue
+        for roster in ("teammateList", "enemyList"):
+            for member in detail.get(roster) or []:
+                hero = _representative_hero(member)
+                if hero and hero != "0":
+                    stats["hero_popularity"][hero] += 1
         side, me, name_map = _find_me(detail, resolved_target)
         if not me:
             continue
@@ -1267,6 +1297,15 @@ def _build_stats(matches, detail_pairs, resolved_target):
                 main = max(durations, key=lambda item: item[0], default=(0, None))
                 hero = main[1] if main[0] > 0 and main[1] else member.get("heroGuid")
                 lobby.append((member, {"role": _role_label(hero), "rates": _award_rates(member, game_time)}))
+            if game_time >= 180:
+                split = len(detail.get("teammateList") or [])
+                records = [record for _, record in lobby]
+                allies, opponents = records[:split], records[split:]
+                if side == "enemyList":
+                    allies, opponents = opponents, allies
+                sample = team_strength(allies, opponents)
+                if sample is not None:
+                    stats["strength_samples"].append(sample)
         received_from = {str(item) for item in me.get("endorserBnetIds") or []}
         my_id = str(me.get("bnetId") or "")
         for player in detail.get(side) or []:
@@ -1287,14 +1326,9 @@ def _build_stats(matches, detail_pairs, resolved_target):
             if ret not in (0, 1):
                 contact["losses"] = contact.get("losses", 0) + 1
             teammate_kda = (_int(player.get("kill")) + _int(player.get("assist"))) / max(1, _int(player.get("death")))
-            teammate_hero_guid = player.get("heroGuid")
-            if not teammate_hero_guid and player.get("heroList"):
-                hero_item = (player.get("heroList") or [{}])[0] or {}
-                teammate_hero_guid = hero_item.get("heroGuid") or hero_item.get("heroId")
-            hero_refs = [teammate_hero_guid]
-            hero_refs.extend(hero.get("heroGuid") or hero.get("heroId")
-                             for hero in player.get("heroList") or [] if isinstance(hero, dict))
-            contact["heroes"].update(_canonical_hero_guid(hero) for hero in hero_refs if hero)
+            teammate_hero_guid = _representative_hero(player)
+            if teammate_hero_guid and teammate_hero_guid != "0":
+                contact["heroes"].add(teammate_hero_guid)
             usage = contact.setdefault("hero_usage", Counter())
             timed = [(h.get("heroGuid") or h.get("heroId"), _num(h.get("userTimeSec")))
                      for h in player.get("heroList") or [] if isinstance(h, dict)]
@@ -3879,6 +3913,31 @@ async def _draw_human_ratio(canvas, draw, entries, total, x, y, w):
         draw.rounded_rectangle((seam_x-2,center-25,seam_x+1,center+25),radius=2,fill=C.SEAM)
 
 
+def _draw_period_strength(draw, samples, right, center):
+    if not samples:
+        return
+    own = sum(value for value, _ in samples) / len(samples)
+    imbalance = sum(abs(value - 50) for value, _ in samples) / len(samples)
+    shown = round(own, 1)
+    font = _load_font(13, bold=True)
+    parts = [
+        ("对局强度", C.MUTED, _load_font(13)),
+        (f"我方 {shown:.1f}%", C.WIN, font),
+        (":", C.FAINT, font),
+        (f"{100 - shown:.1f}% 敌方", C.LOSS, font),
+        (strength_label(own, imbalance), C.TEXT, font),
+    ]
+    widths = [_text_size(draw, text, face)[0] for text, _, face in parts]
+    gaps = (14, 7, 7, 14, 0)
+    left = right - sum(widths) - sum(gaps) - 20
+    draw.rounded_rectangle((left, center - 13, right, center + 13), radius=6,
+                           fill=C.SURFACE_SUNKEN, outline=C.STROKE)
+    x = left + 10
+    for (text, color, face), width, gap in zip(parts, widths, gaps):
+        draw.text((x, center), text, font=face, fill=color, anchor="lm")
+        x += width + gap
+
+
 def _daily_result_series(matches):
     daily = {}
     seen = set()
@@ -4024,7 +4083,7 @@ def _draw_streak_ribbons(draw,matches,x,y):
             remaining-=span
 
 
-async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None):
+async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,strength_samples=()):
     x,y,right,bottom=box
     _card(draw,box,"对局时间线")
     _draw_mode_badge(draw,right-176,y+19,{"gameMode":"QuickPlay"},canvas=canvas)
@@ -4086,6 +4145,7 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None):
     _draw_streak_ribbons(draw,matches,x+24,y+64)
     draw.text((x+24,bottom-126),streak_text,font=_load_font(13),fill=C.MUTED)
 
+    _draw_period_strength(draw, strength_samples, right - 24, bottom - 118)
     await _draw_human_ratio(canvas, draw, list(evaluated.values()), len(matches), x+24, bottom-102, right-x-48)
 
 
@@ -4314,6 +4374,46 @@ def _draw_teammate_fun_awards(draw, stats, x, y, w):
         draw.text((x1 + 12, y1 + 46), value, font=_load_font(11), fill=C.MUTED)
 
 
+POPULARITY_COLUMNS = 22
+POPULARITY_LABEL_LIMIT = 14
+POPULARITY_HEIGHT = 186
+
+
+def _draw_hero_popularity(canvas, draw, x, y, width, rows):
+    draw.line((x, y, x + width, y), fill=C.STROKE)
+    draw.text((x, y + 20), "英雄热度", font=_load_font(18, bold=True), fill=C.INK, anchor="lm")
+    peak = rows[0][1]
+    columns = min(POPULARITY_COLUMNS, max(12, len(rows)))
+    pitch = min(width / columns, (width - 34) / (columns - 1))
+    start = x + (width - pitch * (columns - 1)) / 2
+    half_bar = min(13, int((pitch - 5) / 2))
+    base = y + 112
+    draw.line((x, base, x + width, base), fill=C.STROKE)
+    for index, (hero, count) in enumerate(rows[:POPULARITY_COLUMNS]):
+        cx = round(start + index * pitch)
+        color = _hero_ring_color(_role_label(hero))
+        top = base - max(3, round(58 * count / peak))
+        draw.rounded_rectangle((cx - half_bar, top, cx + half_bar, base - 1), radius=3, fill=color)
+        draw.text((cx, top - 10), str(count), font=_load_font(14, bold=True), fill=C.INK, anchor="mm")
+        portrait = _local_hero_portrait(hero)
+        name = _hero_name(hero)
+        if name == "Unknown Hero":
+            name = "未知英雄"
+        if portrait is not None:
+            _paste_hero_icon(canvas, draw, _cover_fit(portrait, (32, 32)), cx - 16, base + 7, 32)
+        else:
+            draw.ellipse((cx - 16, base + 7, cx + 16, base + 39), fill=tinted(color, .3))
+            draw.text((cx, base + 23), name[0], font=_load_font(15, bold=True), fill=C.INK, anchor="mm")
+        if columns > POPULARITY_LABEL_LIMIT:
+            continue
+        for size in (12, 11, 10, 9):
+            font = _load_font(size)
+            if _text_size(draw, name, font)[0] <= pitch - 3:
+                break
+        draw.text((cx, base + 52), _truncate_to_width(draw, name, font, pitch - 3),
+                  font=font, fill=C.TEXT, anchor="mm")
+
+
 @themed
 async def _render_period_image(
     stats,
@@ -4393,6 +4493,10 @@ async def _render_period_image(
 
     hero_rows_all = stats["heroes"].most_common()
     hero_top_rows = hero_rows_all[:5]
+    popularity = stats.get("hero_popularity", Counter()).most_common() if visual_title_text == "今日总结" else []
+    popularity_height = POPULARITY_HEIGHT if popularity else 0
+    if len(popularity) > POPULARITY_LABEL_LIMIT:
+        popularity_height -= 20
     period_perks = period_choices(
         ((key, player) for match, key, player in period_players if not _is_fight(match)), _canonical_hero_guid
     )
@@ -4488,7 +4592,7 @@ async def _render_period_image(
         + (teammate_awards_height + 16 if teammate_awards_height else 0)
     )
     left_natural = (
-        card_head + hero_lines * hero_base + hero_other_height + 18
+        card_head + hero_lines * hero_base + hero_other_height + popularity_height + 18
         + section_gap + card_head + map_lines * map_base + 14
         + section_gap + card_head + highlight_rows_total * highlight_base + 14
     )
@@ -4516,7 +4620,7 @@ async def _render_period_image(
     metric_pitch = metric_base + metric_extra
     contact_pitch = contact_base + contact_extra
 
-    hero_card_h = card_head + hero_lines * hero_pitch + hero_other_height + 18
+    hero_card_h = card_head + hero_lines * hero_pitch + hero_other_height + popularity_height + 18
     map_card_h = card_head + map_lines * map_pitch + 14
     highlight_card_h = card_head + highlight_rows_total * highlight_pitch + 14
     overall_card_h = card_head + 3 * metric_pitch + 8 + stats_highlight_h + 18
@@ -4559,7 +4663,10 @@ async def _render_period_image(
     season_map_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["maps"])}
     season_hero_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["heroes"])}
     rank_y1 = bottom_y1
-    rank_h = card_head + rank_panel_height() + 16 if season_data["show_trend"] else 0
+    rank_counts = _today_rank_counts(detail_pairs, period_keys) if visual_title_text == "今日总结" else []
+    trend_h = rank_panel_height() if season_data["show_trend"] else 0
+    histogram_h = 100 if any(rank_counts) else 0
+    rank_h = card_head + trend_h + histogram_h + 16 if trend_h or histogram_h else 0
     if rank_h:
         bottom_y1 += rank_h + section_gap
     weather_daily_stats = _daily_win_stats(weather_source_matches)
@@ -4787,6 +4894,9 @@ async def _render_period_image(
             oh_total = hero_win_rows.get(str(hero_guid), {}).get("total", count)
             draw.text((cell_x + 54, cell_y + 28), f"{count}场", font=_load_font(13), fill=C.MUTED)
             draw.text((cell_x + cell_w - 10, cell_y + 28), _fmt_pct(oh_wins, oh_total), font=_load_font(13), fill=_summary_winrate_color(oh_total, oh_wins), anchor="ra")
+    if popularity:
+        chart_y = hero_start_y + hero_lines * hero_pitch + hero_other_height + 10
+        _draw_hero_popularity(canvas, draw, left_inner, chart_y, inner_w, popularity)
     _render_step("HERO_CARD_DONE", extra=f"top={len(hero_top_rows)}; other={len(other_heroes)}")
 
     _card(draw, (right_x, top_y1, page_right - 1, top_y1 + overall_card_h - 1), "总体数据")
@@ -5000,7 +5110,7 @@ async def _render_period_image(
         ),
     )
 
-    await _draw_match_timeline(canvas, draw, (page_left, timeline_y1, page_right - 1, timeline_y1 + timeline_h - 1), sorted_matches, streak_text, match_awards)
+    await _draw_match_timeline(canvas, draw, (page_left, timeline_y1, page_right - 1, timeline_y1 + timeline_h - 1), sorted_matches, streak_text, match_awards, stats.get("strength_samples", ()))
     await _draw_award_card(canvas, draw, (page_left, quick_dist_y1, page_left + column_w - 1, quick_dist_y1 + quick_dist_h - 1), f"{period_scope_text}最佳表现", awards.get("best"))
     right_award_box = (right_x, quick_dist_y1, page_right - 1, quick_dist_y1 + quick_dist_h - 1)
     if champion:
@@ -5061,8 +5171,17 @@ async def _render_period_image(
 
     if rank_h:
         _card(draw, (page_left, rank_y1, page_right - 1, rank_y1 + rank_h - 1), "赛季竞技段位")
-        draw_rank_panel(draw, season_data, (page_left + card_pad, rank_y1 + card_head,
-                        page_right - card_pad, rank_y1 + card_head + rank_panel_height()), _load_font, C, strength_score_to_rank)
+        left, right = page_left + card_pad, page_right - card_pad
+        trend_top = rank_y1 + card_head
+        histogram_y = trend_top + trend_h
+        if trend_h:
+            draw_rank_panel(draw, season_data, (left, trend_top, right, histogram_y),
+                            _load_font, C, strength_score_to_rank)
+        if histogram_h:
+            draw.text((left, histogram_y + 14), "今日玩家段位分布", font=_load_font(14, bold=True),
+                      fill=C.MUTED, anchor="lm")
+            draw_rank_histogram(draw, (left, histogram_y + 28, right, histogram_y + histogram_h),
+                                rank_counts, _load_font(14, bold=True), compact=True)
     _card(draw, (page_left, season_panel_y, page_right - 1, season_panel_y + season_panel_h - 1), "赛季统计")
     legend_right = page_right - card_pad
     legend_y = season_panel_y + 31

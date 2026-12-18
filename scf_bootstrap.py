@@ -29,7 +29,7 @@ def prepare_runtime(source: Path, temporary_parent: Path, *, link_resources: boo
                                     copy_function=lambda src, dst: os.symlink(src, dst))
                 else:
                     shutil.copytree(source / name, target / name, ignore=ignore)
-        for name in ("run.py", "__init__.py"):
+        for name in ("run.py", "__init__.py", "runtime_logging.py", "packs.py"):
             shutil.copy2(source / name, target / name)
     except Exception:
         shutil.rmtree(workspace)

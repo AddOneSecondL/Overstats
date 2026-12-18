@@ -71,6 +71,55 @@ def compare(record, references, minimum, *, lobby=False):
     return weighted / mass, sorted(evidence, key=lambda e: e["score"], reverse=True)
 
 
+def team_strength(allies, opponents):
+    """Return own share and whether only team totals were usable. Never use the result."""
+    players = allies + opponents
+    if min(len(allies), len(opponents)) < 5:
+        return None
+
+    def share(a, b):
+        return 100 * a / (a + b) if a + b else 50
+
+    # Per-10 rates have the same denominator within this match.
+    def total(team, key):
+        return sum(player["rates"][key] for player in team)
+
+    if any(not {"finalHit", "heroDamage"} <= player["rates"].keys() for player in players):
+        return None
+    if not any(p["rates"]["heroDamage"] or p["rates"]["finalHit"] for p in players):
+        return None
+    team = sum(weight * share(total(allies, key), total(opponents, key))
+               for key, weight in (("finalHit", .6), ("heroDamage", .4)))
+    if len(allies) != len(opponents) or len(allies) > 6:
+        return team, True
+    scores = []
+    for player in players:
+        peers = [other for other in players if other is not player and other["role"] == player["role"]]
+        comparison = compare(player, peers, 1, lobby=True)
+        if comparison is None:
+            return team, True
+        scores.append(comparison[0])
+    split = len(allies)
+    personal = share(sum(scores[:split]), sum(scores[split:]))
+    return .7 * team + .3 * personal, False
+
+
+def strength_label(own, imbalance):
+    if 47 <= own < 53:
+        if imbalance >= 12:
+            return "正反手教育"
+        if imbalance >= 8:
+            return "强弱交替"
+        if imbalance >= 4:
+            return "互有胜负"
+        return "势均力敌"
+    for threshold, label in ((60, "全面碾压"), (56, "整体碾压"), (53, "占据上风"),
+                             (44, "不敌强手"), (40, "整体受压")):
+        if own >= threshold:
+            return label
+    return "全面溃败"
+
+
 def performance_with_result(performance, result):
     return .95 * performance + .05 * {1: 100, 0: 50}.get(result, 0)
 

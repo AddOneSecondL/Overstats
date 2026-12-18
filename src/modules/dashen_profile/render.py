@@ -48,7 +48,7 @@ from ..dashen_summary.runtime.summary_style import (
     with_alpha,
 )
 from ..dashen_summary.runtime.summary_typography import SmoothDraw, smooth_mask
-from .engine import _select_stats_summary, HeroBillboardEntry, HeroUsageRow, ProfileRenderContext, RolePanelEntry
+from .engine import _standard_group, _is_quick_match, _select_stats_summary, HeroBillboardEntry, HeroUsageRow, ProfileRenderContext, RolePanelEntry
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -995,21 +995,12 @@ def _draw_recent_match_result(draw: Any, item: Dict[str, Any], x: int, y: int, w
 
 
 def _recent_match_type(item: Dict[str, Any]) -> str:
-    instance_type = str(item.get("instanceType") or "")
-    game_mode = str(item.get("gameMode") or "").lower()
-    rank_info = item.get("rankInfo")
-    if "sportfight" in game_mode:
-        return "STADIUM COMP"
-    if "quickfight" in game_mode or "leisurefight" in game_mode:
-        return "STADIUM QP"
-    if instance_type == "IT_UNRANKED":
-        return "IT_UNRANKED"
-    # Ranked 6v6 carries rank info too, so this must come before the generic check.
-    if instance_type == "IT_RULESET":
+    group = _standard_group(item)
+    if not group:
+        return "STADIUM COMP" if "sport" in str(item.get("gameMode")).lower() else "STADIUM QP"
+    if group != "presets":
         return "IT_RULESET"
-    if isinstance(rank_info, dict) and rank_info:
-        return "COMPETITIVE"
-    return instance_type or "COMPETITIVE"
+    return "IT_UNRANKED" if _is_quick_match(item) else "COMPETITIVE"
 
 
 def _recent_match_mode_label(item: Dict[str, Any], match_type: str) -> str:
@@ -1020,8 +1011,7 @@ def _recent_match_mode_label(item: Dict[str, Any], match_type: str) -> str:
     if match_type == "STADIUM COMP":
         return "STADIUM COMP"
     if match_type == "IT_RULESET":
-        rank_info = item.get("rankInfo")
-        return "COMP 6V6" if isinstance(rank_info, dict) and _safe_int(get_rank_score(rank_info)) > 0 else "UNR 6V6"
+        return "UNR 6V6" if _is_quick_match(item) else "COMP 6V6"
     return "COMPETITIVE"
 
 
@@ -1033,8 +1023,7 @@ def _recent_match_type_color(item: Dict[str, Any], match_type: str) -> tuple[int
     if match_type == "STADIUM COMP":
         return C.MATCH_MODES["stadium_comp"]
     if match_type == "IT_RULESET":
-        rank_info = item.get("rankInfo")
-        if isinstance(rank_info, dict) and _safe_int(get_rank_score(rank_info)) > 0:
+        if not _is_quick_match(item):
             return C.MATCH_MODES["competitive_6v6"]
         return C.MATCH_MODES["unranked_6v6"]
     return C.MATCH_MODES["competitive"]

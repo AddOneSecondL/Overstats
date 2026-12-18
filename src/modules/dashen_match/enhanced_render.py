@@ -1456,9 +1456,9 @@ def performance_score(player: dict[str, Any], time_coef: float) -> int:
     total_death = float(player.get("death", 0) or 0)
 
     score = (
-        (total_damage + total_healing + (total_blocked / 10.0))
+        (total_damage + total_healing + (total_blocked * 0.05))
         + (total_kill * 200.0)
-        + (total_final_blows * 200.0)
+        + (total_final_blows * 300.0)
         + (total_solo_kills * 300.0)
         + (total_assist * 50.0)
         + (total_healing_taken * -0.3)

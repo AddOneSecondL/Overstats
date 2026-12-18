@@ -180,23 +180,37 @@ def _safe_begin_ts(match: Dict[str, Any]) -> int:
         return 0
 
 
+def _standard_group(match: Dict[str, Any]) -> str:
+    mode = str(match.get("gameMode") or "").lower()
+    if "fight" in mode or "stadium" in mode:
+        return ""
+    if "v6" in mode:
+        return "v6"
+    if match.get("instanceType") == "IT_RULESET" or "open" in mode:
+        return "open"
+    return "presets"
+
+
+def _is_quick_match(match: Dict[str, Any]) -> bool:
+    mode = str(match.get("gameMode") or "").lower()
+    rank = match.get("rankInfo")
+    if _standard_group(match) != "presets":
+        if isinstance(rank, dict) and _safe_int(get_rank_score(rank)) > 0:
+            return False
+        return not mode.startswith("sport")
+    if match.get("instanceType") == "IT_UNRANKED":
+        return True
+    return mode.startswith(("leisure", "quick"))
+
+
 def _latest_standard_match(data: Dict[str, Any]) -> tuple[int, str]:
     latest = (0, "")
     for key in ("matchList", "recentMatchList"):
         for match in _list_dicts(data.get(key)):
             ts = _safe_begin_ts(match)
-            mode = str(match.get("gameMode") or "").lower()
-            if ts <= latest[0] or "fight" in mode or "stadium" in mode:
-                continue
-            if "v6" in mode:
-                group = "v6"
-            elif "open" in mode:
-                group = "open"
-            elif "preset" in mode:
-                group = "presets"
-            else:
-                group = "open" if match.get("instanceType") == "IT_RULESET" else "presets"
-            latest = (ts, group)
+            group = _standard_group(match)
+            if group and ts > latest[0]:
+                latest = (ts, group)
     return latest
 
 
@@ -210,8 +224,12 @@ def _select_profile_mode(leisure: Dict[str, Any], sport: Dict[str, Any], mode: s
             quick = not quick
     data = leisure if quick else sport
     group = quick_group if quick else comp_group
+    return quick, _scope_panel(data, quick, group)
+
+
+def _scope_panel(data: Dict[str, Any], quick: bool, group: str) -> Dict[str, Any]:
     if not group:
-        return quick, data
+        return data
 
     # Scope season totals and heroes together without altering the API response.
     groups = {
@@ -232,9 +250,9 @@ def _select_profile_mode(leisure: Dict[str, Any], sport: Dict[str, Any], mode: s
         if not _resolve_hero_payload_rows(scoped, quick_mode=quick)[1]:
             for key in alternate[1:]:
                 scoped[key] = data.get(key)
-    if _select_stats_summary(scoped) or _resolve_hero_payload_rows(scoped, quick_mode=quick)[1]:
-        return quick, scoped
-    return quick, data
+    if group != "presets" or _has_panel_stats(scoped, quick_mode=quick):
+        return scoped
+    return data
 
 
 def _local_datetime_to_ts_ms(value: dt.datetime) -> int:
@@ -416,6 +434,7 @@ class DashenProfileEngine:
         sport_data = _payload_data(bundle.sport)
         leisure_data = _payload_data(bundle.leisure)
         logical_season = int(bundle.logical_season or get_live_dashen_season())
+        render_mode = (render_mode or "auto").strip().lower()
         quick_mode, selected_payload = _select_profile_mode(leisure_data, sport_data, render_mode)
 
         tasks: list[Awaitable[Any]] = [
@@ -443,6 +462,21 @@ class DashenProfileEngine:
         recent_matches = ()
         if len(results) > 0 and not isinstance(results[0], Exception):
             recent_matches = tuple(results[0] or ())
+
+        # Use the same current-season rows as the recent-match column. Extra
+        # pages and duplicate timestamps can change the provisional selection.
+        for match in recent_matches:
+            group = _standard_group(match)
+            if not group or _safe_int(match.get("_dashenSeason", logical_season)) != logical_season:
+                continue
+            candidate = _is_quick_match(match)
+            if render_mode != "auto" and candidate != quick_mode:
+                continue
+            data = leisure_data if candidate else sport_data
+            if _has_panel_stats(data, quick_mode=candidate):
+                quick_mode = candidate
+                selected_payload = _scope_panel(data, candidate, group)
+            break
 
         role_entries = ()
         if len(results) > 1 and not isinstance(results[1], Exception):
@@ -756,7 +790,9 @@ class DashenProfileEngine:
         quick_mode: bool,
     ) -> tuple[str, tuple[HeroUsageRow, ...], tuple[HeroUsageRow, ...], tuple[HeroBillboardEntry, ...], tuple[HeroBillboardEntry, ...]]:
         hero_title, hero_payload_rows = _resolve_hero_payload_rows(selected_payload, quick_mode=quick_mode)
-        overlay_lookup = _build_hero_rank_overlay_lookup(sport_data)
+        overlay_lookup = _build_hero_rank_overlay_lookup(
+            sport_data, six_player=hero_title in (HERO_TITLE_COMP_6V6, HERO_TITLE_QUICK_6V6)
+        )
 
         billboard_data = {}
         if isinstance(billboard_payload, dict) and isinstance(billboard_payload.get("data"), dict):
@@ -1088,12 +1124,13 @@ def _resolve_hero_payload_rows(payload_data: Dict[str, Any], *, quick_mode: bool
     return ("快速比赛英雄使用时长" if quick_mode else "竞技比赛英雄使用时长"), []
 
 
-def _build_hero_rank_overlay_lookup(sport_data: Dict[str, Any]) -> Dict[str, HeroRankOverlay]:
+def _build_hero_rank_overlay_lookup(sport_data: Dict[str, Any], *, six_player: bool = False) -> Dict[str, HeroRankOverlay]:
     lookup: Dict[str, HeroRankOverlay] = {}
-    for source_key, fill in (
-        ("presetsHeroUseSummaryList", (158, 170, 202, 255)),
-        ("openHeroUseSummaryList", (33, 35, 43, 255)),
-    ):
+    sources = ("openHeroUseSummaryList", "openHeroList", "v6HeroUseSummaryList") if six_player else (
+        "presetsHeroUseSummaryList", "presetsHeroList",
+    )
+    fill = (33, 35, 43, 255) if six_player else (158, 170, 202, 255)
+    for source_key in sources:
         for item in _list_dicts(sport_data.get(source_key)):
             hero_guid = str(item.get("heroGuid") or item.get("heroId") or "")
             if not hero_guid or hero_guid in lookup:

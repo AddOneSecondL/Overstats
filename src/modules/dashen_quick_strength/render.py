@@ -11,8 +11,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...constants.backgrounds import build_random_map_background
-from ...constants.ranks import RANK_LABELS_CN, RANK_ORDER, strength_score_to_icon_level
+from ...constants.ranks import RANK_LABELS_CN, strength_score_to_icon_level
 
+from ..dashen_summary.runtime.rank_histogram import (
+    HISTOGRAM_H, draw_rank_histogram, rank_distribution_counts as _rank_distribution_counts,
+)
 from ..dashen_summary.runtime.summary_style import (
     C,
     RADIUS_CARD,
@@ -87,7 +90,6 @@ AXIS_W = 96
 PLOT_H = 620
 MATCH_LABEL_H = 112
 CHART_CARD_H = CHART_HEAD + PLOT_H + MATCH_LABEL_H + CHART_PAD + 10
-HISTOGRAM_H = 190
 LEGEND_H = 66
 TILE_INSET = 4
 ROLE_TRACK_W = 56
@@ -520,51 +522,12 @@ def _draw_rank_axis(
         draw.text((rail_left - 10, y), _score_to_rank_cn(breakpoint), font=font, fill=color, anchor="rm")
 
 
-def _rank_distribution_counts(matches: Sequence[Dict[str, Any]]) -> List[int]:
-    # Count each observed participant's role rank, matching the main chart.
-    counts = [0] * (len(RANK_ORDER) * 5)
-    for match in matches:
-        for side in ("team_scores", "enemy_scores"):
-            for score in match.get(side) or []:
-                try:
-                    value = int(score)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-                if value >= 500:
-                    counts[min((value - 500) // 100, len(counts) - 1)] += 1
-    return counts
-
-
 def _draw_rank_distribution(draw: Any, *, top: int, matches: Sequence[Dict[str, Any]], tone: Dict[str, Any]) -> None:
     box = (PAGE_MARGIN, top, PAGE_W - PAGE_MARGIN - 1, top + HISTOGRAM_H - 1)
     _card(draw, box, tone, "玩家段位分布", size=26)
     counts = _rank_distribution_counts(matches)
-    peak = max(max(counts), 1)
-    left = box[0] + CHART_PAD
-    group_width = (box[2] - CHART_PAD - left) / len(RANK_ORDER)
-    bar_step = (group_width - 14) / 5
-    baseline = box[3] - 46
-    max_height = baseline - top - 56
-    font = _ui_font(22, bold=True)
-    for rank_index, rank in enumerate(RANK_ORDER):
-        color = C.RANK_COLORS[rank_index]
-        group_left = left + rank_index * group_width + 7
-        for division_index in range(5):
-            count = counts[rank_index * 5 + division_index]
-            bar_left = round(group_left + division_index * bar_step)
-            bar_right = round(group_left + (division_index + 1) * bar_step) - 5
-            if count:
-                bar_height = max(4, round(max_height * count / peak))
-                draw.rounded_rectangle((bar_left, baseline - bar_height, bar_right, baseline), radius=3, fill=color)
-            else:
-                draw.line((bar_left, baseline, bar_right, baseline), fill=with_alpha(color, 110), width=2)
-        draw.text(
-            (round(left + (rank_index + 0.5) * group_width), baseline + 22),
-            RANK_LABELS_CN[rank],
-            font=font,
-            fill=color,
-            anchor="mm",
-        )
+    draw_rank_histogram(draw, (box[0] + CHART_PAD, top, box[2] - CHART_PAD, box[3]),
+                        counts, _ui_font(22, bold=True))
 
 
 def _draw_legend(draw: Any, *, top: int, tone: Dict[str, Any]) -> None:
