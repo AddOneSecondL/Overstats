@@ -1120,7 +1120,7 @@ def _calculate_period_carry_score(
     )
 
 
-def _today_rank_counts(detail_pairs, period_keys):
+def _period_rank_counts(detail_pairs, period_keys):
     observations = []
     for match, detail in detail_pairs:
         if _award_key({"match": match}) not in period_keys or not mode_label(match).startswith("竞技"):
@@ -2373,11 +2373,11 @@ def _friend_recommendation(stats):
     return max(candidates, key=compatibility, default=None)
 
 
-def _period_contact_rows(stats, *, today=False):
+def _period_contact_rows(stats):
     rows = []
     for name, data in stats["friends"].items():
         rows.append(("好友", name, data))
-    recommendation = _friend_recommendation(stats) if today and not rows else None
+    recommendation = _friend_recommendation(stats) if not rows else None
     for name, data in stats["stranger_details"].items():
         if recommendation and name == recommendation[0]:
             continue
@@ -4457,7 +4457,7 @@ async def _render_period_image(
         "今日测试": "今日总结",
         "本周测试": "本周总结",
     }.get(title_text, title_text)
-    contact_rows = _period_contact_rows(stats, today=visual_title_text == "今日总结")
+    contact_rows = _period_contact_rows(stats)
     period_keys = {_award_key({"match": match}) for match in matches}
     period_players = [
         (match, key, _resolve_me_player_detail(detail, resolved_target))
@@ -4493,7 +4493,7 @@ async def _render_period_image(
 
     hero_rows_all = stats["heroes"].most_common()
     hero_top_rows = hero_rows_all[:5]
-    popularity = stats.get("hero_popularity", Counter()).most_common() if visual_title_text == "今日总结" else []
+    popularity = stats.get("hero_popularity", Counter()).most_common()
     popularity_height = POPULARITY_HEIGHT if popularity else 0
     if len(popularity) > POPULARITY_LABEL_LIMIT:
         popularity_height -= 20
@@ -4663,7 +4663,7 @@ async def _render_period_image(
     season_map_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["maps"])}
     season_hero_marks = {guid: i+1 for i, (guid, _) in enumerate(season_data["heroes"])}
     rank_y1 = bottom_y1
-    rank_counts = _today_rank_counts(detail_pairs, period_keys) if visual_title_text == "今日总结" else []
+    rank_counts = _period_rank_counts(detail_pairs, period_keys)
     trend_h = rank_panel_height() if season_data["show_trend"] else 0
     histogram_h = 100 if any(rank_counts) else 0
     rank_h = card_head + trend_h + histogram_h + 16 if trend_h or histogram_h else 0
@@ -5178,7 +5178,7 @@ async def _render_period_image(
             draw_rank_panel(draw, season_data, (left, trend_top, right, histogram_y),
                             _load_font, C, strength_score_to_rank)
         if histogram_h:
-            draw.text((left, histogram_y + 14), "今日玩家段位分布", font=_load_font(14, bold=True),
+            draw.text((left, histogram_y + 14), f"{period_scope_text}玩家段位分布", font=_load_font(14, bold=True),
                       fill=C.MUTED, anchor="lm")
             draw_rank_histogram(draw, (left, histogram_y + 28, right, histogram_y + histogram_h),
                                 rank_counts, _load_font(14, bold=True), compact=True)
