@@ -1,4 +1,5 @@
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
+from .world_route import draw_route, itinerary
 from .rank_histogram import draw_rank_histogram, rank_distribution_counts
 from .season_panels import (
     build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, mode_label, rank_panel_height, season_chip,
@@ -4574,6 +4575,9 @@ async def _render_period_image(
     # The two columns stack independently, so a tall card never leaves its
     # neighbour empty. Remaining slack is absorbed by loosening row spacing.
     map_rows = sorted(stats["maps"].items(), key=lambda item: (item[1]["total"], item[1]["wins"]), reverse=True)
+    sorted_matches = sorted(matches, key=lambda item: item.get("beginTs") or 0)
+    stops = itinerary(_map_name(match.get("mapGuid")) for match in sorted_matches)
+    route_h = inner_w // 2 if any(stops) else 0
     map_columns = 2 if len(map_rows) > 6 else 1
     map_lines = max(1, (len(map_rows) + map_columns - 1) // map_columns)
     highlight_rows_total = 5 + max(1, len(data_king_text))
@@ -4593,7 +4597,7 @@ async def _render_period_image(
     )
     left_natural = (
         card_head + hero_lines * hero_base + hero_other_height + popularity_height + 18
-        + section_gap + card_head + map_lines * map_base + 14
+        + section_gap + card_head + map_lines * map_base + route_h + 14
         + section_gap + card_head + highlight_rows_total * highlight_base + 14
     )
     right_natural = (
@@ -4621,7 +4625,7 @@ async def _render_period_image(
     contact_pitch = contact_base + contact_extra
 
     hero_card_h = card_head + hero_lines * hero_pitch + hero_other_height + popularity_height + 18
-    map_card_h = card_head + map_lines * map_pitch + 14
+    map_card_h = card_head + map_lines * map_pitch + route_h + 14
     highlight_card_h = card_head + highlight_rows_total * highlight_pitch + 14
     overall_card_h = card_head + 3 * metric_pitch + 8 + stats_highlight_h + 18
     team_card_h = card_head + team_body_h + len(contact_rows) * contact_extra + 20
@@ -4636,7 +4640,6 @@ async def _render_period_image(
     team_y1 = top_y1 + overall_card_h + section_gap
 
     timeline_y1 = top_y1 + columns_h + section_gap
-    sorted_matches = sorted(matches, key=lambda item: item.get("beginTs") or 0)
     timeline_rows = max(1, (len(sorted_matches) + TIMELINE_COLUMNS - 1) // TIMELINE_COLUMNS) if sorted_matches else 1
     timeline_h = 206 + timeline_rows * (TIMELINE_TILE_H + TIMELINE_GAP + TIMELINE_RIBBON_H)
     quick_dist_y1 = timeline_y1 + timeline_h + section_gap
@@ -4983,6 +4986,9 @@ async def _render_period_image(
             season_chip(draw, cell_x + 40 + draw.textlength(map_name, font=map_font) + 8, center_y, map_place, _load_font, C, size=map_chip_size)
         draw.text((count_x, center_y), f'{data["total"]}场', font=_load_font(15), fill=C.TEXT, anchor="rm")
         draw.text((rate_x, center_y), _fmt_pct(data["wins"], data["total"]), font=_load_font(15, bold=True), fill=_summary_winrate_color(data["total"], data["wins"]), anchor="rm")
+    if route_h:
+        draw_route(canvas, left_inner, map_y1 + card_head + map_lines * map_pitch,
+                   inner_w, stops, C, _load_font(38, bold=True))
     _render_step("MAP_CARD_DONE", extra=f"map_rows={len(map_rows)}")
 
     _card(draw, (right_x, team_y1, page_right - 1, team_y1 + team_card_h - 1), "组队")

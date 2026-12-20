@@ -35566,86 +35566,127 @@
     "00000000057F.075": {
       "GUID": "00000000057F.075",
       "Name": "哈德逊",
-      "Description": "哈德逊是纽约中城的智械私家侦探。他善于追查疑案，正寻找归零者入侵后失踪的智械居民。",
+      "Description": "哈德逊是一名不遗余力揭露真相的私家侦探，更是当地民众心目中的英雄",
       "Class": "Damage",
       "IsHero": true,
       "Loadouts": [
         {
+          "GUID": "000000000F18.09E",
           "Name": "审讯者",
-          "NameEN": "Interrogator",
-          "Description": "手枪每次开火同时发射四发弹药。",
+          "Description": "一击射出四发弹药的手枪",
           "Category": "Weapon",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CD6A.004",
+          "NameEN": "Interrogator",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/23adc2a4562b214e02ef1049f17254bf9f96193f1ccd4cbbae0bee4e92fe6516.png"
         },
         {
+          "GUID": "000000000F5A.09E",
           "Name": "挡雨伞",
-          "NameEN": "Weatherproof",
-          "Description": "撑开无法摧毁的雨伞，击退敌人并格挡伤害。",
+          "Description": "撑开无懈可击的雨伞，击退敌人并阻挡伤害",
           "Category": "Ability",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CFF5.004",
+          "NameEN": "Weatherproof",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/c9f0c51dfdea840ccfe3d6eed7f4b71d216171a99e4cb6c07ea6bbbcb2085902.png"
         },
         {
-          "Name": "飞檐索",
-          "NameEN": "High Line",
-          "Description": "射出抓钩抓住地形，借力向前摆荡。",
-          "Category": "Ability",
-          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/e9a33312d310d9102726d181dd9bc485b863c82f57b953d9db9ee8a05101204e.png"
-        },
-        {
-          "Name": "大摆拳",
-          "NameEN": "Roughhouse",
-          "Description": "向前冲刺并挥拳，使命中的敌人减速。",
-          "Category": "Ability",
-          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/5ad111b87cca7e59454837be9120a45d393cb601e06468a6a42845352405fc21.png"
-        },
-        {
-          "Name": "关灯开揍",
-          "NameEN": "Lights Out",
-          "Description": "发射爆炸物限制敌方视野，同时提高自身攻速和移速。",
-          "Category": "UltimateAbility",
-          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/c05b565d69c71e7947f845376b3ec1a58fdd174bd49e02d8cd24ebb8ef54b7f2.png"
-        },
-        {
+          "GUID": "000000001006.09E",
           "Name": "严密盯梢",
-          "NameEN": "Stakeout",
-          "Description": "显示正在占领或争夺目标的敌人位置。",
+          "Description": "正在占领或争夺目标机制的敌人会向你显示位置",
           "Category": "PassiveAbility",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CFF4.004",
+          "NameEN": "Stakeout",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/476805fd06715814b8efb3b2835ae9214c9aeb3e9979e6d8fa068e78773a43d7.png"
         },
         {
+          "GUID": "000000000F5C.09E",
+          "Name": "飞檐索",
+          "Description": "用飞索将手发射出去抓住地形，向前飞荡",
+          "Category": "Ability",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CFF1.004",
+          "NameEN": "High Line",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/e9a33312d310d9102726d181dd9bc485b863c82f57b953d9db9ee8a05101204e.png"
+        },
+        {
+          "GUID": "000000000F53.09E",
+          "Name": "大摆拳",
+          "Description": "向前疾冲给敌人一拳\n减缓其移动速度",
+          "Category": "Ability",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CFF2.004",
+          "NameEN": "Roughhouse",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/5ad111b87cca7e59454837be9120a45d393cb601e06468a6a42845352405fc21.png"
+        },
+        {
+          "GUID": "000000000F55.09E",
+          "Name": "关灯开揍",
+          "Description": "发射一枚爆炸物，用黑暗笼罩敌人，限制其视野。加快哈德逊的攻击力和移动速度",
+          "Category": "UltimateAbility",
+          "MovieGUID": null,
+          "TextureGUID": "00000007CFF3.004",
+          "NameEN": "Lights Out",
+          "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/c05b565d69c71e7947f845376b3ec1a58fdd174bd49e02d8cd24ebb8ef54b7f2.png"
+        },
+        {
+          "GUID": "000000000DAC.09E",
           "Name": "副职责：专业",
           "Description": "消灭敌人后在短时间内加快装弹速度",
           "Category": "Subrole",
+          "MovieGUID": null,
+          "TextureGUID": null,
           "IconUrl": "https://blz-contentstack-images.akamaized.net/v3/assets/blt2477dcaf4ebd440c/blt289e9f8acb0b9479/69cc4288f66e9400087af437/Specialist.svg"
+        },
+        {
+          "GUID": "00000000112F.09E",
+          "Name": "英雄属性",
+          "Description": null,
+          "Category": "HeroStats",
+          "MovieGUID": null,
+          "TextureGUID": null
         }
       ],
       "Perks": [
         {
+          "GUID": "000000001077.09E",
           "Name": "抵御风雪",
-          "NameEN": "Storm Protection",
-          "Description": "挡雨伞的持续时间延长1秒。",
+          "Description": "挡雨伞持续时间延长1秒",
           "Category": "Perk",
+          "MovieGUID": null,
+          "TextureGUID": "00000007E08B.004",
+          "NameEN": "Storm Protection",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/65d68f9958be81bbcf7f9693d1ab1a6c569e1ff7661d62a16b171181fc099d47.png"
         },
         {
+          "GUID": "000000001105.09E",
           "Name": "隐秘监听",
-          "NameEN": "Wiretap",
-          "Description": "急救包额外恢复30点生命值，并显示拾取急救包的敌人位置。",
+          "Description": "急救包恢复的生命值提高30点，并使拾取急救包的敌人显示位置",
           "Category": "Perk",
+          "MovieGUID": null,
+          "TextureGUID": "00000007E08C.004",
+          "NameEN": "Wiretap",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/0101d3286c4d332e41a105e296d8054fc767b82989029eef4da3b5519e80777f.png"
         },
         {
+          "GUID": "000000001078.09E",
           "Name": "静电充能",
-          "NameEN": "Static Recharge",
-          "Description": "将100点生命值转化为护盾。大摆拳命中时，在2秒内恢复75点护盾。",
+          "Description": "将100点生命值转化为护盾。大摆拳击中时，在2秒内恢复75点护盾",
           "Category": "Perk",
+          "MovieGUID": null,
+          "TextureGUID": "00000007E08E.004",
+          "NameEN": "Static Recharge",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/ef0eeb9617c5520dfbf173992812b42da4868cd1e1dbcb94af593a1f22e248ba.png"
         },
         {
-          "Name": "一拳 KO",
-          "NameEN": "Knockout",
-          "Description": "造成消灭会重置大摆拳的冷却时间。",
+          "GUID": "000000001104.09E",
+          "Name": "一拳KO",
+          "Description": "造成消灭会重置大摆拳的冷却时间",
           "Category": "Perk",
+          "MovieGUID": null,
+          "TextureGUID": "00000007E08D.004",
+          "NameEN": "Knockout",
           "IconUrl": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d1e05d0d57d37796bdef25fce7329b3872e6bbe3bd9c2ca932b6d7674f808603.png"
         }
       ],
@@ -35663,7 +35704,40 @@
         "icon": "https://blz-contentstack-images.akamaized.net/v3/assets/blt2477dcaf4ebd440c/blt289e9f8acb0b9479/69cc4288f66e9400087af437/Specialist.svg",
         "asset": "subroles/specialist.png",
         "description": "消灭敌人后在短时间内加快装弹速度"
-      }
+      },
+      "Gender": "Male",
+      "Size": "Normal",
+      "Color": "#3E2F2FFF",
+      "sRGBColor": "#877777FF",
+      "GalleryColor": {
+        "R": 0.24313727,
+        "G": 0.18431373,
+        "B": 0.18431373,
+        "A": 1.0
+      },
+      "SupportsAi": false,
+      "Images": [
+        {
+          "Id": "0000000040C7.01C",
+          "TextureGUID": "00000007EE94.004"
+        },
+        {
+          "Id": "0000000040C8.01C",
+          "TextureGUID": "00000007EE95.004"
+        },
+        {
+          "Id": "0000000040C9.01C",
+          "TextureGUID": "00000007E28B.004"
+        },
+        {
+          "Id": "0000000040CA.01C",
+          "TextureGUID": "000000017B73.004"
+        },
+        {
+          "Id": "0000000040D2.01C",
+          "TextureGUID": "000000017B73.004"
+        }
+      ]
     }
   }
 }
