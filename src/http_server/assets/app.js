@@ -656,3 +656,225 @@
 
   render();
 })();
+
+// The profile view has its own form and request lifecycle. API editor overrides
+// never enter this request, and a profile query never replaces the API result.
+(function () {
+  "use strict";
+  const byId = id => document.getElementById(id);
+  const switcher = document.querySelector(".mode-switch");
+  const buttons = [byId("apiMode"), byId("webMode")];
+  const form = byId("profileForm");
+  const fields = form.elements;
+  const result = byId("webResult");
+  const status = byId("webStatus");
+  let pending;
+  let dragStart;
+  let apiScroll = 0;
+  let webScroll = 0;
+
+  function switchMode(web) {
+    if (document.body.classList.contains("show-web") === web) return;
+    if (web) apiScroll = window.scrollY;
+    else webScroll = window.scrollY;
+    document.body.classList.toggle("show-web", web);
+    buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === Number(web))));
+    dismiss();
+    if (web && !pending && !result.childElementCount) loadSheet();
+    window.scrollTo(0, web ? webScroll : apiScroll);
+  }
+
+  buttons.forEach((button, i) => button.onclick = () => switchMode(Boolean(i)));
+  switcher.onkeydown = event => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    const web = event.key === "ArrowRight";
+    switchMode(web);
+    buttons[Number(web)].focus();
+  };
+  switcher.onpointerdown = event => {
+    if (event.button === 0) dragStart = event.clientX;
+  };
+  switcher.onpointermove = event => {
+    if (dragStart == null || Math.abs(event.clientX - dragStart) < 6) return;
+    switcher.setPointerCapture(event.pointerId);
+    const box = switcher.getBoundingClientRect();
+    const pos = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width * 2 - .5));
+    switcher.style.setProperty("--slide", pos * 100 + "%");
+  };
+  switcher.onpointerup = event => {
+    if (switcher.hasPointerCapture(event.pointerId) && switcher.style.getPropertyValue("--slide")) {
+      switchMode(parseFloat(switcher.style.getPropertyValue("--slide")) >= 50);
+    }
+    switcher.onpointercancel();
+  };
+  switcher.onpointercancel = switcher.onpointerleave = () => {
+    dragStart = null;
+    switcher.style.removeProperty("--slide");
+  };
+
+  byId("profileNav").onclick = () => fields.player.focus();
+  fields.target.onchange = () => {
+    fields.player.value = "";
+    const secret = fields.target.value === "customer_token";
+    fields.player.type = secret ? "password" : "text";
+    fields.player.placeholder = secret ? "customer_token" : "Player#12345";
+  };
+
+  function node(tag, className, text) {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (text != null) el.textContent = text;
+    return el;
+  }
+
+  const tip = byId("sheetTip");
+  const controls = byId("sheetControls");
+  let pinned = null;
+  let active = null;
+  let zoom = 1;
+
+  function dismiss() {
+    pinned?.setAttribute("aria-pressed", "false");
+    pinned = active = null;
+    tip.classList.add("hidden");
+  }
+
+  function positionTip() {
+    if (!active) return;
+    const rect = active.getBoundingClientRect();
+    const viewport = result.getBoundingClientRect();
+    const top = document.querySelector(".sidebar").getBoundingClientRect();
+    const edge = top.width >= innerWidth - 20 ? top.bottom + 6 : 8;
+    const visible = rect.right > viewport.left && rect.left < viewport.right &&
+      rect.bottom > Math.max(viewport.top, edge) && rect.top < Math.min(viewport.bottom, innerHeight);
+    tip.classList.toggle("hidden", !visible);
+    if (!visible) return;
+    const x = rect.left + (rect.width - tip.offsetWidth) / 2;
+    const y = rect.bottom + tip.offsetHeight + 14 < innerHeight
+      ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8;
+    tip.style.left = Math.max(8, Math.min(x, innerWidth - tip.offsetWidth - 8)) + "px";
+    tip.style.top = Math.max(edge, y) + "px";
+  }
+
+  function reveal(button, region) {
+    if (pinned && pinned !== button) return;
+    active = button;
+    tip.replaceChildren(node("strong", "", region.title));
+    for (const [key, value] of Object.entries(region.fields)) {
+      const text = key === "开始时间" ? new Date(value * 1000).toLocaleString("zh-CN") : value;
+      tip.append(node("span", "", key), node("b", "", text));
+    }
+    positionTip();
+  }
+
+  function addRegion(sheet, image, region) {
+    const [x, y, w, h] = region.box;
+    const button = node("button", "sheet-region");
+    button.type = "button";
+    button.setAttribute("aria-label", region.title);
+    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-describedby", "sheetTip");
+    Object.assign(button.style, {
+      left: x / image.naturalWidth * 100 + "%", width: w / image.naturalWidth * 100 + "%",
+      top: y / image.naturalHeight * 100 + "%", height: h / image.naturalHeight * 100 + "%",
+    });
+    button.onpointerenter = event => {
+      if (event.pointerType !== "touch") reveal(button, region);
+    };
+    button.onfocus = () => {
+      if (button.matches(":focus-visible")) {
+        dismiss();
+        reveal(button, region);
+      }
+    };
+    button.onblur = button.onpointerleave = () => {
+      if (!pinned && active === button) dismiss();
+    };
+    button.onclick = () => {
+      const toggle = pinned === button;
+      dismiss();
+      if (toggle) return;
+      pinned = button;
+      button.setAttribute("aria-pressed", "true");
+      reveal(button, region);
+    };
+    sheet.append(button);
+  }
+
+  function scale(next) {
+    zoom = Math.max(1, Math.min(5, next));
+    result.firstElementChild.style.width = zoom * 100 + "%";
+    byId("zoomOut").disabled = zoom <= 1;
+    byId("zoomIn").disabled = zoom >= 5;
+    byId("fitSheet").textContent = zoom === 1 ? "适应宽度" : Math.round(zoom * 100) + "%";
+    positionTip();
+  }
+
+  byId("zoomIn").onclick = () => scale(zoom + .5);
+  byId("zoomOut").onclick = () => scale(zoom - .5);
+  byId("fitSheet").onclick = () => scale(1);
+  byId("highlight").onclick = event => {
+    event.currentTarget.setAttribute("aria-pressed", String(result.classList.toggle("outline-regions")));
+  };
+  window.addEventListener("scroll", positionTip, true);
+  window.addEventListener("resize", positionTip);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") dismiss();
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!event.target.closest(".sheet-region, .sheet-controls")) dismiss();
+  });
+
+  async function loadSheet(payload) {
+    pending?.abort();
+    const request = pending = new AbortController();
+    dismiss();
+    status.textContent = "正在加载…";
+    controls.classList.add("hidden");
+    result.replaceChildren();
+    try {
+      const response = await fetch(payload ? "/ui/profile" : "/ui/profile/sample", {
+        signal: request.signal,
+        ...(payload ? {method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify(payload)} : {}),
+      });
+      if (!response.headers.get("Content-Type")?.includes("application/json")) {
+        throw new Error("请连接完整的 Overstats 服务后查询");
+      }
+      const data = await response.json();
+      if (!response.ok || !data.ok || !data.image) throw new Error(data.message || "未获取到玩家资料");
+      const image = new Image();
+      image.alt = "玩家资料";
+      image.src = "data:image/png;base64," + data.image;
+      await image.decode();
+      if (request.signal.aborted) return;
+      const sheet = node("div", "profile-sheet");
+      sheet.append(image);
+      for (const region of data.regions) addRegion(sheet, image, region);
+      result.replaceChildren(sheet);
+      result.scrollTo(0, 0);
+      byId("sheetLabel").textContent = payload ? "" : "示例数据";
+      controls.classList.remove("hidden");
+      status.textContent = "";
+      scale(Math.min(5, Math.max(1, 1100 / result.clientWidth)));
+    } catch (error) {
+      if (!request.signal.aborted) status.textContent = error.message;
+    } finally {
+      if (pending === request) pending = null;
+    }
+  }
+
+  byId("sampleButton").onclick = () => loadSheet();
+  form.onsubmit = event => {
+    event.preventDefault();
+    const target = fields.player.value.trim();
+    if (!target) return fields.player.focus();
+    const key = fields.target.value;
+    const payload = {[key]: key === "bnet_id" ? target.replace(/＃/g, "#") : target,
+      include_previous_season: fields.previous.checked, mode: fields.mode.value};
+    if (fields.season.value) payload.season = Number(fields.season.value);
+    loadSheet(payload);
+  };
+  if (location.hash === "#profile") switchMode(true);
+})();

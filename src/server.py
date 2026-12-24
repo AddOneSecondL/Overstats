@@ -500,7 +500,12 @@ class OverstatsCoreService:
             lambda: self._handle_dashen_hero_treemap_image(payload),
         )
 
-    async def _handle_dashen_profile(self, payload: Dict[str, object]) -> Dict[str, object]:
+    async def handle_profile_preview(self, payload: Dict[str, object]) -> Dict[str, object]:
+        return await self.dashen_request_queue.run(
+            "profile_preview", lambda: self._handle_dashen_profile(payload, preview=True),
+        )
+
+    async def _handle_dashen_profile(self, payload: Dict[str, object], *, preview=False) -> Dict[str, object]:
         bnet_id = str(payload.get("bnet_id") or payload.get("bnetId") or "").strip()
         customer_token = str(payload.get("customer_token") or payload.get("customerToken") or "").strip()
         season_value = payload.get("season")
@@ -522,7 +527,8 @@ class OverstatsCoreService:
 
         include_previous_season = _coerce_bool(payload.get("include_previous_season"), True)
 
-        render = _coerce_bool(payload.get("render"), False)
+        render = preview or _coerce_bool(payload.get("render"), False)
+        regions = []
         result = await dashen_profile_module.query_profile(
             DashenProfileQuery(
                 customer_token=customer_token,
@@ -532,12 +538,15 @@ class OverstatsCoreService:
             ),
             render=render,
             render_mode=_coerce_profile_render_mode(payload, default="auto"),
+            **({"regions": regions} if preview else {}),
         )
         resolved = result.resolved_bnet
         bundle = result.bundle
         if render:
             if not result.image:
                 raise ModuleError(error="render_failed", message="Dashen profile image was not generated.", status_code=500)
+            if preview:
+                return {"ok": True, "regions": regions, "image": base64.b64encode(result.image.content).decode("ascii")}
             card = bundle.profile_card.get("data") or {}
             identity = str(card.get("bnetId") or (resolved.bnet_id if resolved else "") or "").strip()
             name = str(card.get("name") or (resolved.full_id if resolved else "") or identity)
@@ -2184,8 +2193,8 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 self._handle_dashen_profile_image_post()
                 return
 
-            if path == "/api/v2/dashen-profile":
-                self._handle_dashen_profile_post()
+            if path in {"/api/v2/dashen-profile", "/ui/profile"}:
+                self._handle_dashen_profile_post(preview=path == "/ui/profile")
                 return
 
             if path in {"/api/v2/career-personality", "/api/v2/career-personality/image"}:
@@ -3616,7 +3625,7 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
             self._send_binary(HTTPStatus.OK, image_body, "image/png")
 
-        def _handle_dashen_profile_post(self) -> None:
+        def _handle_dashen_profile_post(self, *, preview=False) -> None:
             try:
                 payload = self._read_json_body()
             except ValueError as exc:
@@ -3631,7 +3640,8 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 return
 
             try:
-                result = async_runner.run(service.handle_dashen_profile(payload))
+                handler = service.handle_profile_preview if preview else service.handle_dashen_profile
+                result = async_runner.run(handler(payload))
             except ModuleError as exc:
                 self._send_json(
                     HTTPStatus(exc.status_code),

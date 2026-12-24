@@ -42,6 +42,7 @@ class DashenProfileModule:
         *,
         render: bool = False,
         render_mode: str = "auto",
+        regions: Optional[list] = None,
     ) -> DashenProfileOutput:
         query, resolved_bnet = await self._resolve_query(query)
         bundle = await self.requests.get_profile_bundle(query)
@@ -68,7 +69,7 @@ class DashenProfileModule:
                     avatar_bytes=avatar_bytes,
                     render_mode=render_mode,
                 )
-                image = render_profile_summary(context)
+                image = render_profile_summary(context) if regions is None else render_profile_summary(context, regions=regions)
             except RuntimeError as exc:
                 raise ModuleError(
                     error="render_dependency_missing",

@@ -47,6 +47,9 @@ def resolve_http_ui_asset(path: str) -> Optional[HTTPUIAssetResponse]:
             content_type="application/javascript; charset=utf-8",
             body=_read_binary_asset("app.js"),
         )
+    if normalized == "/ui/profile/sample":
+        from .profile_sample import sample_bytes
+        return HTTPUIAssetResponse(HTTPStatus.OK, "application/json; charset=utf-8", sample_bytes())
     if normalized == "/ui/healthz":
         payload = {
             "ok": True,

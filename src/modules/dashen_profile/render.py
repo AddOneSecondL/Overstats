@@ -225,8 +225,24 @@ def _load_role_icon(role_type: Any, *, size: tuple[int, int]) -> Any | None:
     return _resize_image(icon, size)
 
 
+def _region(draw, x, y, width, height, title, **fields):
+    # Only explicitly selected display values may reach the browser.
+    regions = getattr(draw, "web_regions", None)
+    if regions is not None:
+        regions.append({"box": [x, y, width, height], "title": title,
+                        "fields": {k: v for k, v in fields.items() if v not in (None, "")}})
+
+
+def _hero_region(draw, x, y, width, height, name, row):
+    if getattr(draw, "web_regions", None) is not None:
+        _region(draw, x, y, width, height, name, 英雄等级=row.hero_level,
+                使用时长=f"{int(row.game_time // 3600)} 小时 {int(row.game_time // 60 % 60)} 分钟",
+                胜场=f"{row.win_sum} / {row.match_sum}", 胜率=f"{row.win_rate:g}%",
+                地区排名=" · ".join(f"{b.province} #{b.rank_num}" for b in row.billboards))
+
+
 @themed
-def render_profile_summary(context: ProfileRenderContext) -> RenderedImage:
+def render_profile_summary(context: ProfileRenderContext, *, regions=None) -> RenderedImage:
     config = _load_ow_config()
     hero_rows = list(context.hero_rows)[:HERO_ROW_LIMIT]
     matches = list(context.recent_matches)[:RECENT_MATCH_LIMIT]
@@ -265,6 +281,7 @@ def render_profile_summary(context: ProfileRenderContext) -> RenderedImage:
         latin_font_path=RESOURCE_DIR / "en2.ttf",
     )
 
+    draw.web_regions = regions
     _draw_header(canvas, draw, config, context, matches, header_top)
 
     left_x, left_w = COL_A
@@ -386,6 +403,11 @@ def _draw_header(canvas: Any, draw: Any, config: Dict[str, Any], context: Profil
     )
 
     time_x = max(1230, name_right + 40)
+    _region(draw, left, top, time_x - left - 8, HEADER_H, context.battletag,
+            头衔=context.title, 等级=context.level, 赛季=context.logical_season,
+            模式="快速" if context.quick_mode else "竞技")
+    _region(draw, time_x, top, 360, HEADER_H, "游戏时长", 总小时数=context.game_time,
+            折合天数=round(context.game_time / 24, 1))
     draw.text((time_x, top + 40), "TIME PLAYED", font=_display_font(34), fill=C.MUTED, anchor="lm")
     hours = f"{int(context.game_time):,}"
     draw.text((time_x, top + 112), hours, font=_display_font(92), fill=C.INK, anchor="lm")
@@ -444,7 +466,8 @@ def _draw_name_block(
 
     if title and title != STR_NO_TITLE:
         draw.text((left + 2, top + 126), title, font=_ui_font(26), fill=C.TEXT, anchor="lm")
-    draw.text((left + 2, top + 164), STR_INFO_SWITCH_MODE, font=_ui_font(18), fill=C.FAINT, anchor="lm")
+    if getattr(draw, "web_regions", None) is None:
+        draw.text((left + 2, top + 164), STR_INFO_SWITCH_MODE, font=_ui_font(18), fill=C.FAINT, anchor="lm")
     return cursor
 
 
@@ -472,6 +495,7 @@ def _draw_province_rank(canvas: Any, draw: Any, payload_data: Dict[str, Any], to
         }.get(role_type, STR_ROLE_OPEN)
         province = str(item.get("province") or "")
         rank_num = _safe_int(item.get("rankNum"))
+        _region(draw, x, y, tile_w, tile_h, province + role_name, 地区排名=rank_num)
         draw.rounded_rectangle((x, y, x + tile_w, y + tile_h), radius=RADIUS_TILE + 2, fill=C.SURFACE_RAISED, outline=with_alpha(C.DRAW, 120), width=1)
         draw.rounded_rectangle((x, y + 12, x + 5, y + tile_h - 12), radius=2.5, fill=C.DRAW)
         text_x = x + 20
@@ -529,9 +553,13 @@ def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: in
     ]
     curr_y = y + CARD_HEAD
     for label, val_ave, val_recent, val_server, val_max in labels:
+        _region(draw, x + 16, curr_y, 444, 71, label, 场均=val_ave, 近期=val_recent, 全服=val_server)
         _draw_stat_group(draw, x + 26, curr_y, label, val_ave, val_recent, val_server, val_max, series)
         curr_y += 72
 
+    _region(draw, x + 464, y + CARD_HEAD, width - 474, 286, "数据概览",
+            消灭=radar_data["kill"][0], 伤害=radar_data["damage"][0],
+            治疗=radar_data["cure"][0], 抵挡=radar_data["resist"][0], 阵亡=radar_data["death"][0])
     _draw_radar_chart(draw, x + 646, y + 208, 106, radar_data)
     _draw_week_action(draw, payload_data, x, y + STATS_CARD_H, width)
 
@@ -627,6 +655,8 @@ def _draw_week_action(draw: Any, payload_data: Dict[str, Any], x: int, bottom: i
     # Three plain lines in the body face, as this section has always read.
     font = _plain_font(25)
     top = bottom - 136
+    _region(draw, x + 16, top, width - 32, 128, STR_WEEK_COMMENT, 评价=comment,
+            点赞=send_honor, 被赞=get_honor, 被举报=reported_cnt)
     text = _truncate_text_to_width(draw, f"{STR_WEEK_COMMENT}:{comment}", width - 52, font)
     draw.text((x + 26, top + 22), text, font=font, fill=C.INK, anchor="lm")
     draw.text((x + 26, top + 62), f"{STR_HONOR}: {send_honor}/{get_honor}", font=font, fill=C.INK, anchor="lm")
@@ -646,6 +676,7 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
         hero_info = _find_hero(config, row.hero_guid)
         hero_name = str(hero_info.get("name") or row.payload.get("heroName") or row.hero_guid)
         ring_color = _readable_hero_color(_resolve_row_hero_color(config, row, hero_name))
+        _hero_region(draw, tile_x, tile_y, tile_w, tile_h, hero_name, row)
         title_text = hero_name if row.hero_level <= 0 else f"{hero_name} {row.hero_level}{STR_LEVEL_SUFFIX}"
         draw.rounded_rectangle((tile_x, tile_y, tile_x + tile_w, tile_y + tile_h), radius=RADIUS_TILE + 4, fill=C.SURFACE_SUNKEN)
 
@@ -697,6 +728,12 @@ def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], b
     for index, role_type in enumerate(("tank", "dps", "healer", "open")):
         entry = role_map.get(role_type)
         row_center = y1 + ROLE_HEAD + index * pitch + pitch // 2 - 4
+        if entry:
+            _region(draw, x1 + 12, row_center - pitch // 2, x2 - x1 - 24, pitch - 1,
+                    (STR_ROLE_TANK, STR_ROLE_DPS, STR_ROLE_HEALER, STR_ROLE_OPEN)[index],
+                    当前分数=entry.score, 最高分数=entry.max_score, 历史赛季=entry.history_season,
+                    胜场=f"{entry.win_sum} / {entry.match_sum}",
+                    胜率=f"{entry.win_sum / entry.match_sum:.1%}" if entry.match_sum else None)
         if index:
             draw.line((x1 + 22, row_center - pitch // 2, x2 - 22, row_center - pitch // 2), fill=C.HAIRLINE, width=1)
         role_icon = _load_role_icon(role_type, size=(30, 30))
@@ -770,6 +807,7 @@ def _draw_hero_usage_row(
     hero_info = _find_hero(config, row.hero_guid)
     hero_name = str(hero_info.get("name") or row.payload.get("heroName") or row.hero_guid)
     hero_icon_url = str(hero_info.get("icon") or row.payload.get("heroIconUrl") or "")
+    _hero_region(draw, x, y, width, height, hero_name, row)
     color = _readable_hero_color(_resolve_row_hero_color(config, row, hero_name))
     center_y = y + height // 2
     right = x + width
@@ -908,6 +946,7 @@ def _draw_billboard_chip(canvas: Any, draw: Any, config: Dict[str, Any], x: int,
     hero_info = _find_hero(config, billboard.hero_guid)
     hero_name = str(hero_info.get("name") or billboard.hero_guid)
     height = density["row_h"] - 6
+    _region(draw, x, y, width, height, hero_name, 地区=billboard.province, 排名=billboard.rank_num)
     draw.rounded_rectangle((x, y, x + width, y + height), radius=RADIUS_TILE, fill=C.SURFACE_SUNKEN)
     icon = None
     for candidate_url in (hero_info.get("smallIconUrl"), hero_info.get("ddHeroIcon"), hero_info.get("icon")):
@@ -958,6 +997,10 @@ def _draw_recent_match_row(canvas: Any, draw: Any, config: Dict[str, Any], item:
         _paste_circle(canvas, draw, icon, x + 246, center_y - portrait // 2, portrait, _readable_hero_color(_hero_ring_color(config, hero_name)), 2)
 
     mode_label = _recent_match_mode_label(item, match_type)
+    _region(draw, x, y, width, height, map_name, 英雄=hero_name, 模式=mode_label,
+            结果={"1": "胜利", "0": "平局", "-1": "失败"}.get(str(item.get("matchRet"))),
+            比分=f"{item.get('teamScore', '—')} : {item.get('opponentScore', '—')}",
+            开始时间=begin_ts or None, 对局编号=item.get("matchId"))
     draw.text((x + 288, center_y), mode_label, font=_display_font(25, oblique=False), fill=mode_color, anchor="lm")
     rank_info = item.get("rankInfo")
     has_rank_label = match_type == "COMPETITIVE" or mode_label == "COMP 6V6"

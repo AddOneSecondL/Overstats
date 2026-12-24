@@ -36,11 +36,23 @@
             </select>
             <input name="player" aria-label="目标值" placeholder="Player#12345" autocomplete="off" required />
             <input name="season" aria-label="赛季" type="number" min="1" placeholder="当前赛季" />
+            <select name="mode" aria-label="资料模式">
+              <option value="quick">快速</option>
+              <option value="competitive">竞技</option>
+            </select>
             <label><input type="checkbox" name="previous" checked />允许回退上赛季</label>
             <button class="primary-button" type="submit">查询</button>
           </form>
           <div id="webStatus" role="status"></div>
+          <div class="sheet-controls hidden" id="sheetControls">
+            <span id="sheetLabel"></span>
+            <button type="button" class="ghost-button" id="zoomOut" aria-label="缩小">−</button>
+            <button type="button" class="ghost-button" id="fitSheet">适应宽度</button>
+            <button type="button" class="ghost-button" id="zoomIn" aria-label="放大">＋</button>
+            <button type="button" class="ghost-button" id="highlight" aria-pressed="false">交互区域</button>
+          </div>
           <section id="webResult"></section>
+          <div id="sheetTip" class="hidden" role="tooltip"></div>
         </section>
         <section class="hero-panel">
           <div>
