@@ -90,7 +90,9 @@ class DashenHeroTreemapRequests:
         last_logical_season: Optional[int] = logical_seasons[0] if logical_seasons else None
         last_request_season: Optional[int] = None
 
+        from ..preview_progress import report
         for logical_season in logical_seasons:
+            report(f"正在获取第 {logical_season} 赛季英雄统计", 4)
             sport_payload, leisure_payload, request_season = await self.profile_requests.get_count_payload_pair(
                 query.customer_token,
                 logical_season=logical_season,

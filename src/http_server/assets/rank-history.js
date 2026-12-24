@@ -213,15 +213,15 @@ window.createRankHistory = function (form, result, localHeaders) {
     scroll.scrollLeft = scroll.scrollWidth;
   }
 
-  async function load(identity, signal) {
+  async function load(identity, signal, readResult) {
     const from = Number(start.value || first), to = Number(end.value || live);
     if (from > to) throw new Error("开始赛季不能晚于结束赛季");
     const local = Boolean(identity.account);
     const response = await fetch(local ? "/ui/local-profile" : "/api/v2/dashen-rank-history", {
-      method:"POST", signal, headers: local ? localHeaders() : {"Content-Type":"application/json"},
+      method:"POST", signal, headers: {...(local ? localHeaders() : {"Content-Type":"application/json"}), Accept:"application/x-ndjson"},
       body:JSON.stringify({...identity, ...(local ? {action:"rank"} : {}),start_season:from,end_season:to})
     });
-    const data = await response.json();
+    const data = await readResult(response);
     if (signal.aborted) return;
     if (!response.ok || !data.ok) throw new Error(data.message || "段位查询失败，请检查玩家和赛季范围");
     const player = local ? form.elements.storedAccount.selectedOptions[0]?.text : identity.bnet_id;

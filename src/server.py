@@ -2127,7 +2127,7 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                     if not 0 < int(self.headers.get("Content-Length", 0)) <= 131072:
                         raise ValueError
                     body = self._read_json_body()
-                    run = self._run_preview if body.get("action") in ("profile", "today", "match") else async_runner.run
+                    run = self._run_preview if body.get("action") in ("profile", "today", "match", "rank", "hero_cloud") else async_runner.run
                     result = run(local_profiles.dispatch(body))
                 except ValueError:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "本地请求无效，请刷新页面后重试"})
@@ -3964,7 +3964,7 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 return
 
             try:
-                result = async_runner.run(service.handle_dashen_hero_treemap(payload))
+                result = self._run_preview(service.handle_dashen_hero_treemap(payload))
             except ModuleError as exc:
                 self._send_json(
                     HTTPStatus(exc.status_code),
@@ -4144,7 +4144,7 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 return
 
             try:
-                result = async_runner.run(service.handle_dashen_rank_history(payload))
+                result = self._run_preview(service.handle_dashen_rank_history(payload))
             except ModuleError as exc:
                 self._send_json(
                     HTTPStatus(exc.status_code),

@@ -63,13 +63,18 @@ class DashenRankHistoryModule:
         *,
         render: bool = False,
     ) -> DashenRankHistoryOutput:
+        from ..preview_progress import report
+        report("正在确认玩家和赛季范围", 2)
         query, resolved_bnet = await self._resolve_query(query)
         start_season, end_season = self._resolve_season_range(query.start_season, query.end_season)
+        report(f"正在查询 S{start_season} 至 S{end_season} 竞技和角斗领域段位", 2)
         raw_seasons = await self.requests.get_history_payloads(
             query.customer_token,
             start_season=start_season,
             end_season=end_season,
         )
+        if query.customer_token != "local-self":
+            report("正在整理各赛季段位", 8)
         seasons = self._build_season_summaries(raw_seasons)
         if render:
             await ensure_season_banners(seasons)

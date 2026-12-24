@@ -2617,7 +2617,16 @@ function moduleDefaults(id) {
     const finish = showProgress(request, false);
     byId("queryStage").textContent = "正在查询" + title + "…";
     try {
-      await renderer.load(identity, request.signal);
+      await renderer.load(identity, request.signal, async response => {
+        const data = await readPreview(response, request.signal);
+        if (!request.signal.aborted && data.ok) {
+          const track = byId("queryProgress").querySelector(".query-track");
+          track.setAttribute("aria-valuenow", "10");
+          track.style.setProperty("--stage-width", "100%");
+          byId("queryStage").textContent = "正在绘制" + title + "…";
+        }
+        return data;
+      });
     } catch (error) {
       if (!request.signal.aborted) status.textContent = error.message;
     } finally {

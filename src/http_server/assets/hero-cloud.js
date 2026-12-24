@@ -176,7 +176,7 @@ window.createHeroCloud = function(form, result, localHeaders) {
     filters.firstElementChild.click();
   }
 
-  async function load(identity, signal) {
+  async function load(identity, signal, readResult) {
     const local = Boolean(identity.account);
     const payload = {...identity,mode:fields.cloudMode.value};
     if (local) payload.action = "hero_cloud";
@@ -186,10 +186,10 @@ window.createHeroCloud = function(form, result, localHeaders) {
       payload.include_previous_season = fields.previous.checked;
     }
     const response = await fetch(local ? "/ui/local-profile" : "/api/v2/dashen-hero-treemap", {
-      method:"POST", signal, headers:local ? localHeaders() : {"Content-Type":"application/json"},
+      method:"POST", signal, headers:{...(local ? localHeaders() : {"Content-Type":"application/json"}), Accept:"application/x-ndjson"},
       body:JSON.stringify(payload)
     });
-    const data = await response.json();
+    const data = await readResult(response);
     if (signal.aborted) return;
     if (data.error === "hero_treemap_empty") throw new Error("该模式下没有英雄使用记录，请尝试其他模式或赛季。");
     if (!response.ok || !data.ok) throw new Error(data.message || "英雄云图查询失败，请检查玩家和赛季。");

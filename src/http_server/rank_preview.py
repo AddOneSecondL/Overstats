@@ -1,5 +1,6 @@
 """Rank history for the local account picker. Keep credentials and raw responses server-side."""
 import asyncio
+from ..modules.preview_progress import report as progress
 import re
 
 from ..constants.rank_queues import rank_queue_key
@@ -17,9 +18,21 @@ class HistoryClient:
     query_historical_count_info = DashenAPIClient.query_historical_count_info
     query_historical_fight_count = DashenAPIClient.query_historical_fight_count
 
-    def __init__(self, client):
-        self.query_count_info = client.query_count_info
-        self.fight_query_count = client.fight_query_count
+    def __init__(self, client, done):
+        self.client = client
+        self.done = done
+
+    async def query_count_info(self, token, game_mode, season):
+        try:
+            return await self.client.query_count_info(token, game_mode, season)
+        finally:
+            self.done("竞技", season)
+
+    async def fight_query_count(self, token, season):
+        try:
+            return await self.client.fight_query_count(token, season)
+        finally:
+            self.done("角斗领域", season)
 
 
 def _report_rank(value, stadium):
@@ -85,20 +98,32 @@ async def preview_rank_history(body, client):
     end = body.get("end_season", live)
     if type(start) is not int or type(end) is not int or not 1 <= start <= end <= live:
         return {"ok": False, "message": f"请选择第 1 至 {live} 赛季内的有效范围"}
-    module = DashenRankHistoryModule(api_client=HistoryClient(client))
+    older = range(max(16, start), min(end, live - 5) + 1)
+    total = 2 * (end - start + 1) + len(older)
+    completed = 0
+
+    def done(kind, season):
+        nonlocal completed
+        completed += 1
+        progress(f"赛季请求 {completed}/{total} · S{season} {kind}", 2 + 5 * completed / total)
+
+    module = DashenRankHistoryModule(api_client=HistoryClient(client, done))
     # The report endpoint requires the selected account's own role and login token.
     limit = asyncio.Semaphore(3)
 
     async def archive(season):
         async with limit:
-            return await fetch_report(client.account.token, client.account.role_id, season)
+            try:
+                return await fetch_report(client.account.token, client.account.role_id, season)
+            finally:
+                done("赛季总结", season)
 
-    older = range(max(16, start), min(end, live - 5) + 1)
     result, reports = await asyncio.gather(
         module.query_rank_history(DashenRankHistoryQuery(
             customer_token="local-self", start_season=start, end_season=end)),
         asyncio.gather(*(archive(season) for season in older), return_exceptions=True),
     )
+    progress("正在合并历史段位和赛季总结", 8)
     seasons = {s["season"]: {k: s[k] for k in ("season", "competitive", "stadium")}
                for s in result.seasons}
     failed = []

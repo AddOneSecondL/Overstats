@@ -70,6 +70,8 @@ class DashenHeroTreemapModule:
         *,
         render: bool = False,
     ) -> DashenHeroTreemapOutput:
+        from ..preview_progress import report
+        report("正在确认玩家和查询模式", 2)
         from .mini_program import get_hero_module_mode, MiniProgramHeroTreemap
         if get_hero_module_mode() == 1:
             player, season, heroes, mode = await MiniProgramHeroTreemap(search_module=self.search_module).query(query)
@@ -82,14 +84,18 @@ class DashenHeroTreemapModule:
         if str(query.mode).startswith("stadium_"):
             raise ModuleError(error="unsupported_treemap_mode", message="角斗领域仅支持小程序数据源。", status_code=400)
         resolved_query, resolved_bnet = await self._resolve_query(query)
+        report("正在获取玩家名片", 3)
         bundle = await self.requests.get_treemap_bundle(resolved_query)
+        report("正在汇总英雄使用数据", 5)
         player, season, heroes = self.engine.build_output(
             bundle,
             mode=resolved_query.mode,
             resolved_name=(resolved_bnet.full_id if resolved_bnet else resolved_query.bnet_id),
         )
         from .details import enrich_recent_perks
+        report("正在读取近期对局", 6)
         heroes = await enrich_recent_perks(heroes, bundle, resolved_query.mode, getattr(self.requests, "api_client", None), self.engine._load_ow_config())
+        report("正在整理英雄云图数据", 8)
         output = DashenHeroTreemapOutput(
             player=player,
             season=season,

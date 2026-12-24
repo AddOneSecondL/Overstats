@@ -54,7 +54,11 @@ async def enrich_recent_perks(heroes, bundle, mode, client, config):
         return heroes
     target=str((bundle.profile_card.get("data") or {}).get("bnetId") or "")
     semaphore=asyncio.Semaphore(3)
+    from ..preview_progress import report
+    completed = 0
+    report(f"正在分析近期威能 0/{len(ids)}", 6)
     async def fetch(match_id):
+        nonlocal completed
         async with semaphore:
             try:
                 payload=await asyncio.wait_for(client.query_match_info(bundle.customer_token,match_id),timeout=6)
@@ -66,6 +70,9 @@ async def enrich_recent_perks(heroes, bundle, mode, client, config):
             except Exception:
                 # Perks are supplemental; upstream failures must not hide season stats.
                 return None
+            finally:
+                completed += 1
+                report(f"正在分析近期威能 {completed}/{len(ids)}", 6 + 2 * completed / len(ids))
     players=await asyncio.gather(*(fetch(i) for i in ids))
     counts=defaultdict(Counter);samples=Counter()
     for player in players:

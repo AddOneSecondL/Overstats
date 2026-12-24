@@ -175,10 +175,12 @@ class MiniProgramHeroTreemap:
         if query.season is not None:
             raise ModuleError(error="unsupported_mini_program_season", message="小程序英雄云图目前仅支持生涯累计，请省略 season。", status_code=400)
         token = validate_xcxtoken(query.xcxtoken)
+        from ..preview_progress import report
         target, account_id, encoded = await resolve_account_id(self.search_module, query.bnet_id)
         params = {"type": MODE_TYPES[mode], "season_id": "total", "account_id": encoded}
         async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False,
                                      transport=self.transport, headers={"Accept-Encoding": "gzip, deflate"}) as client:
+            report("正在获取赛季总览", 4)
             summary = await self._get_data(client, "/season/total/summary", params, token)
             if summary.get("found_no_data"):
                 raise ModuleError(error="hero_treemap_empty", message="该玩家在所选模式没有可用数据。", status_code=404)
@@ -186,10 +188,12 @@ class MiniProgramHeroTreemap:
             if not isinstance(basic, dict) or basic.get("account_id") != encoded:
                 raise ModuleError(error="mini_program_target_mismatch", message="小程序返回的玩家身份与查询目标不一致。", status_code=502)
             # Summary only includes the top three. Request the full hero list.
+            report("正在获取英雄统计", 6)
             data = await self._get_data(client, "/season/total/heroes/summary", {**params, "mode": 0}, token)
             rows = data.get("hero_summaries")
             if not isinstance(rows, list):
                 raise ModuleError(error="mini_program_invalid_response", message="小程序未返回英雄列表。", status_code=502)
+            report("正在整理英雄和头像", 8)
             heroes = parse_heroes(rows, await self._icons(client))
         if not heroes:
             raise ModuleError(error="hero_treemap_empty", message="该模式没有正小时数的英雄记录；小程序时长按小时取整。", status_code=404)
