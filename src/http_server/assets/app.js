@@ -1,3 +1,8 @@
+function moduleDefaults(id) {
+  try { return JSON.parse(localStorage.getItem("overstats.defaults." + id)) || {}; }
+  catch { return {}; }
+}
+
 (function () {
   "use strict";
 
@@ -346,7 +351,9 @@
       return;
     }
 
-    activeModule.fields.forEach((field) => {
+    const saved = moduleDefaults(activeModule.id);
+    activeModule.fields.forEach((original) => {
+      const field = {...original, default:saved[original.id] ?? original.default};
       const label = document.createElement("label");
       label.className = "field";
 
@@ -522,7 +529,17 @@
     nav.appendChild(select);
   }
 
+  document.addEventListener("module-defaults", event => {
+    if (event.detail === state.activeModuleId && !state.rawDirty) render();
+  });
+
   function render() {
+    const current = getActiveModule();
+    if (current) {
+      const defaults = moduleDefaults(current.id);
+      elements.modeSelect.value = state.mode = defaults._response || "json";
+      elements.targetTypeSelect.value = defaults._target || current.default_target_key || "bnet_id";
+    }
     renderPatchNavigation(null);
     renderModuleNav();
     renderDynamicFields();
@@ -662,6 +679,213 @@
 (function () {
   "use strict";
   const byId = id => document.getElementById(id);
+  const settings = byId("settingsDialog");
+  const settingsStatus = byId("settingsStatus");
+  const runtimeForm = byId("runtimePane");
+  const defaultForm = byId("defaultsPane");
+  const moduleSelect = byId("defaultModule");
+  const moduleSpecs = window.__OVERSTATS_UI_BOOTSTRAP__?.modules || [];
+  let runtimeConfig;
+  let paneVersion = 0;
+  const paneButtons = settings.querySelectorAll("[data-pane]");
+  const choice = (value, label) => ({value, label});
+  const selectField = (id, label, value, options) => ({id, label, default:value, options, control_type:"select"});
+  const defaultSpecs = moduleSpecs.map(m => {
+    const fields = m.fields.filter(f => !["password", "textarea"].includes(f.control_type) &&
+      !/token|password|base64|player|bnet|blizzard_id|match_id|^name$|question$/.test(f.id));
+    if (m.requires_target) fields.unshift(selectField("_target", "目标类型", m.default_target_key,
+      [choice("bnet_id","战网 ID"), choice("customer_token","customer_token")]));
+    if (m.image_endpoint) fields.unshift(selectField("_response", "响应模式", "json",
+      [choice("json","JSON"), choice("image","图片")]));
+    return {id:m.id, title:m.title, fields};
+  });
+  defaultSpecs.unshift({id:"preview-summary", title:"总结 · 网页预览", fields:[
+    selectField("scope","默认范围","today",Array.from(byId("summaryPeriod").querySelectorAll("button"),
+      b => choice(b.dataset.scope,b.textContent)))
+  ]});
+  defaultSpecs.forEach(m => moduleSelect.add(new Option(m.title,m.id)));
+
+  function addSetting(container, spec) {
+    const row = node("label", "", spec.label);
+    const type = spec.control_type;
+    const control = node(type === "select" ? "select" : type === "textarea" ? "textarea" : "input");
+    if (type === "select") {
+      spec.options.forEach(o => control.add(new Option(o.label, o.value)));
+    } else if (type !== "textarea") control.type = type || "text";
+    if (type === "checkbox") control.checked = Boolean(spec.default);
+    else control.value = spec.default ?? "";
+    if (type === "number") {
+      if (spec.id === "DASHEN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS") control.step = "any";
+      control.min = spec.min ?? (["index","offset"].includes(spec.id) ? 0 : 1);
+      if (spec.max != null) control.max = spec.max;
+      control.required = !!spec.required;
+    } else if (control.type === "text" || type === "textarea") control.maxLength = spec.max || 256;
+    control.name = spec.id;
+    control.autocomplete = "off";
+    row.append(control);
+    container.append(row);
+  }
+  function readSettings(container) {
+    return Object.fromEntries(Array.from(container.querySelectorAll("[name]"), input => [
+      input.name, input.type === "checkbox" ? input.checked : input.value
+    ]));
+  }
+  function showDefaults() {
+    const spec = defaultSpecs.find(m => m.id === moduleSelect.value);
+    const container = byId("defaultFields");
+    container.replaceChildren();
+    settingsStatus.textContent = "";
+    if (!spec) return;
+    const saved = moduleDefaults(spec.id);
+    for (const f of spec.fields) {
+      addSetting(container, {...f, default:saved[f.id] ?? f.default,
+        max:spec.id.startsWith("dashen-match") && f.id === "limit" ? 20 : undefined});
+    }
+    if (!spec.fields.length) container.textContent = "该模块没有可配置的默认参数";
+    defaultForm.querySelector(".setting-actions").classList.toggle("hidden", !spec.fields.length);
+    container.scrollTop = 0;
+  }
+  moduleSelect.onchange = showDefaults;
+  function saveDefaults(reset) {
+    const id = moduleSelect.value;
+    const key = "overstats.defaults." + id;
+    try {
+      if (reset) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(readSettings(byId("defaultFields"))));
+    } catch { settingsStatus.textContent = "浏览器无法保存设置"; return; }
+    showDefaults();
+    document.dispatchEvent(new CustomEvent("module-defaults", {detail:id}));
+    if (id === "dashen-profile" && moduleId === id) applyProfileDefaults();
+    if (id === "preview-summary" && isSummary()) changePeriod(moduleDefaults(id).scope || "today");
+    settingsStatus.textContent = reset ? "已恢复默认值" : "默认值已保存到当前浏览器";
+  }
+  defaultForm.onsubmit = e => { e.preventDefault(); saveDefaults(false); };
+  byId("resetDefaults").onclick = () => saveDefaults(true);
+
+  async function showPane(name) {
+    const version = ++paneVersion;
+    const runtime = name === "runtime";
+    byId("settingsTitle").textContent = runtime ? "运行设置" : "设置";
+    settings.querySelector(".settings-tabs").classList.toggle("hidden", runtime);
+    runtimeForm.classList.toggle("hidden", !runtime);
+    settingsStatus.textContent = "";
+    for (const button of paneButtons) {
+      const active = button.dataset.pane === name;
+      button.setAttribute("aria-pressed", String(active));
+      byId(button.dataset.pane + "Pane").classList.toggle("hidden", !active);
+    }
+    if (name === "general") return refreshHistory();
+    if (name === "defaults") {
+      moduleSelect.value = isSummary() ? "preview-summary" : moduleId;
+      return showDefaults();
+    }
+    const container = byId("runtimeFields");
+    container.textContent = "正在读取配置…";
+    runtimeForm.querySelector("button").disabled = true;
+    try {
+      const data = await localAction("settings_read");
+      if (version !== paneVersion) return;
+      runtimeConfig = data;
+      container.replaceChildren();
+      let group;
+      for (const f of data.fields) {
+        if (f.group !== group) container.append(node("h3", "", group = f.group));
+        const type = f.key === "HERO_MODULE_MODE" ? "select" : f.key === "ANALYSIS_PERSONA_PROMPT" ? "textarea"
+          : typeof f.value === "boolean" ? "checkbox" : typeof f.value === "number" ? "number" : "text";
+        addSetting(container, {...f, id:f.key, default:f.value, control_type:type, required:true,
+          options:[choice("0","大神"), choice("1","微信小程序")]});
+      }
+      container.scrollTop = 0;
+      runtimeForm.querySelector("button").disabled = false;
+    } catch (error) {
+      if (version === paneVersion) container.textContent = error.message;
+    }
+  }
+  paneButtons.forEach(button => button.onclick = () => showPane(button.dataset.pane));
+  runtimeForm.onsubmit = async event => {
+    event.preventDefault();
+    const values = readSettings(runtimeForm);
+    const changes = {};
+    let restart = false;
+    for (const f of runtimeConfig.fields) {
+      const value = typeof f.value === "number" ? Number(values[f.key]) : values[f.key];
+      if (value !== f.value) { changes[f.key] = value; restart ||= f.restart; }
+    }
+    if (!Object.keys(changes).length) { settingsStatus.textContent = "没有修改"; return; }
+    const version = paneVersion;
+    const submit = runtimeForm.querySelector("button");
+    submit.disabled = true;
+    try {
+      const data = await localAction("settings_save", {revision:runtimeConfig.revision, changes});
+      if (version !== paneVersion) return;
+      runtimeConfig = data;
+      settingsStatus.textContent = restart ? "已保存，启动设置将在重启后生效" : "已保存，下次请求生效";
+    } catch (error) {
+      if (version === paneVersion) settingsStatus.textContent = error.message;
+    } finally {
+      if (version === paneVersion) submit.disabled = false;
+    }
+  };
+
+  const historySwitch = byId("cacheHistory");
+  const historyKey = "overstats.history";
+  let historyId = "";
+  try {
+    historyId = localStorage.getItem(historyKey + ".id") || "";
+    historySwitch.checked = !!historyId && localStorage.getItem(historyKey) === "on";
+  } catch { /* Private browsing can disable persistent preferences. */ }
+  const clearHistory = byId("clearHistory");
+  const historySize = byId("historySize");
+  const historyMessage = byId("historyMessage");
+  let storageVersion = 0;
+  let clearing = false;
+  function formatBytes(bytes) {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let i = 0;
+    while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+    return bytes.toLocaleString("zh-CN", {maximumFractionDigits: 2}) + " " + units[i];
+  }
+  async function refreshHistory(clear = false) {
+    if (clearing) return;
+    clearing = clear;
+    const version = ++storageVersion;
+    clearHistory.disabled = true;
+    historyMessage.textContent = "";
+    historySize.textContent = clear ? "清除中…" : "读取中…";
+    try {
+      const info = clear ? await localAction("history_clear", {confirmed:true}) : await localAction("history_size");
+      if (version !== storageVersion) return;
+      historySize.textContent = formatBytes(info.bytes);
+      clearHistory.disabled = !info.count;
+      if (clear) historyMessage.textContent = info.failed ? "部分文件未能清除，请重试" : "历史对局缓存已清除";
+    } catch (error) {
+      if (version !== storageVersion) return;
+      historySize.textContent = "—";
+      historyMessage.textContent = error.message;
+    } finally {
+      if (version === storageVersion) clearing = false;
+    }
+  }
+  clearHistory.onclick = () => {
+    if (window.confirm("确定清除本机所有浏览器的历史对局缓存（" + historySize.textContent +
+        "）？下次查询将重新获取对局数据。登录凭据和上次预览会保留。")) refreshHistory(true);
+  };
+  function openSettingsPane(name) {
+    showPane(name);
+    settings.showModal();
+  }
+  byId("openRuntime").onclick = () => openSettingsPane("runtime");
+  byId("openSettings").onclick = () => openSettingsPane("general");
+  byId("closeSettings").onclick = () => settings.close();
+  historySwitch.onchange = () => {
+    if (historySwitch.checked && !historyId) {
+      historyId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    }
+    try {
+      localStorage.setItem(historyKey + ".id", historyId);
+      localStorage.setItem(historyKey, historySwitch.checked ? "on" : "off");
+    } catch { /* Use the preference for this tab only. */ }
+  };
   const switcher = document.querySelector(".mode-switch");
   const buttons = [byId("apiMode"), byId("webMode")];
   const form = byId("profileForm");
@@ -672,15 +896,141 @@
   let dragStart;
   let apiScroll = 0;
   let webScroll = 0;
+  const view = form.closest("[data-preview-module]");
+  let moduleId = view.dataset.previewModule;
+  const isSummary = () => moduleId === "dashen-summary-today";
+  const isMatch = () => moduleId === "dashen-match";
+  const isCloud = () => moduleId === "dashen-hero-treemap";
+  const cloud = window.createHeroCloud?.(form, result, () => localHeaders);
+  const isRank = () => moduleId === "dashen-rank-history";
+  const ranks = Array.isArray(window.__OVERSTATS_UI_BOOTSTRAP__?.rankRange)
+    ? window.createRankHistory?.(form, result, () => localHeaders) : null;
+  document.addEventListener("module-defaults", event => {
+    if (isCloud() && event.detail === moduleId) cloud.configure(true, moduleDefaults(moduleId));
+    if (isRank() && event.detail === moduleId) ranks.configure(true, moduleDefaults(moduleId));
+  });
+  const periods = byId("summaryPeriod");
+  const dateInput = byId("summaryDate");
+  const endInput = byId("summaryEndDate");
+  let scope = "today";
+
+  function setPeriod(value, date, endDate) {
+    scope = value;
+    for (const button of periods.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.scope === scope));
+    }
+    const now = new Date();
+    dateInput.max = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    if (date) {
+      dateInput.value = date;
+      endInput.value = endDate || "";
+    } else if (!dateInput.value) {
+      dateInput.value = dateInput.max;
+    }
+    endInput.max = dateInput.max;
+    endInput.min = dateInput.value;
+    dateInput.disabled = endInput.disabled = !isSummary() || scope !== "date";
+    byId("summaryDates").classList.toggle("hidden", dateInput.disabled);
+  }
+
+  function changePeriod(value) {
+    clearProfile();
+    setPeriod(value);
+    restorePreview();
+  }
+  periods.querySelectorAll("button").forEach(button => {
+    button.onclick = () => {
+      if (scope !== button.dataset.scope) changePeriod(button.dataset.scope);
+    };
+  });
+  dateInput.onchange = () => {
+    if (endInput.value && endInput.value < dateInput.value) endInput.value = "";
+    changePeriod("date");
+  };
+  endInput.onchange = () => changePeriod("date");
+  let lastPreview;
+  let revision = 0;
+
+  // Keep a single successful render per module. Never persist the request body.
+  function previewStore(key, operation, value) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open("overstats-previews", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("modules");
+      open.onerror = () => reject(open.error);
+      open.onblocked = () => reject(new Error("缓存被占用"));
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction("modules", operation === "get" ? "readonly" : "readwrite");
+        const store = tx.objectStore("modules");
+        const request = operation === "put" ? store.put(value, key) : store[operation](key);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+        db.close();
+      };
+    });
+  }
+
+  function applyProfileDefaults() {
+    const defaults = moduleDefaults("dashen-profile");
+    fields.mode.value = defaults.profile_mode || "quick";
+    fields.season.value = defaults.season || "";
+    fields.previous.checked = defaults.include_previous_season ?? true;
+  }
+
+  async function openProfile() {
+    const version = ++revision;
+    const entry = await previewStore(moduleId, "get").catch(() => null);
+    if (version !== revision) return;
+    lastPreview = entry;
+    if (isSummary()) setPeriod(moduleDefaults("preview-summary").scope || entry?.scope || "today", entry?.date, entry?.end_date);
+    else applyProfileDefaults();
+    const fallback = localOption.hidden ? "bnet_id" : "stored";
+    fields.target.value = Array.from(fields.target.options).some(o => o.value === entry?.target && !o.hidden)
+      ? entry.target : fallback;
+    fields.target.onchange();
+    if (!entry && !isStored() && !isSummary()) loadSheet();
+  }
+
+  function forgetPreview() {
+    lastPreview = null;
+    byId("clearPreview").classList.add("hidden");
+    return previewStore(moduleId, "delete").catch(() => {
+      status.textContent = "浏览器缓存清除失败";
+    });
+  }
+
+  function restorePreview() {
+    const entry = lastPreview;
+    if (!entry || entry.target !== fields.target.value) return;
+    if (isSummary() && entry.scope !== scope) return;
+    if (isSummary() && scope === "date" && (entry.date !== dateInput.value ||
+        (entry.end_date || entry.date) !== (endInput.value || dateInput.value))) return;
+    if (isStored() && (!saved.value || entry.owner !== saved.selectedOptions[0].dataset.owner)) return;
+    if (!isSummary() && !Object.keys(moduleDefaults("dashen-profile")).length) {
+      fields.season.value = entry.season ?? "";
+      fields.mode.value = entry.mode || "quick";
+      fields.previous.checked = entry.previous ?? true;
+    }
+    if (entry.target === "bnet_id") fields.player.value = entry.player;
+    loadSheet(null, entry);
+  }
 
   function switchMode(web) {
     if (document.body.classList.contains("show-web") === web) return;
     if (web) apiScroll = window.scrollY;
     else webScroll = window.scrollY;
     document.body.classList.toggle("show-web", web);
+    if (!web) history.replaceState(null, "", location.pathname + location.search);
+    else if (!location.hash) {
+      const current = document.querySelector(".web-only .module-button.is-active");
+      history.replaceState(null, "", "#" + (current?.id || "profileNav").replace("Nav", ""));
+    }
     buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === Number(web))));
     dismiss();
-    if (web && !pending && !result.childElementCount) loadSheet();
+    if (web && firstPreview) {
+      firstPreview = false;
+      openProfile();
+    } else if (web && !pending && !result.childElementCount) restorePreview();
     window.scrollTo(0, web ? webScroll : apiScroll);
   }
 
@@ -713,12 +1063,737 @@
     switcher.style.removeProperty("--slide");
   };
 
-  byId("profileNav").onclick = () => fields.player.focus();
+  const saved = fields.storedAccount;
+  const dialog = byId("loginDialog");
+  const qr = byId("loginCode");
+  const roles = byId("loginRoles");
+  const message = byId("loginMessage");
+  const localHeaders = {"Content-Type":"application/json", "X-Overstats-View":"profile"};
+  const isStored = () => fields.target.value === "stored";
+  const localOption = fields.target.querySelector('[value="stored"]');
+  let firstPreview = true;
+  localOption.hidden = !["127.0.0.1", "localhost"].includes(location.hostname);
+  let login;
+  let listVersion = 0;
+
+  async function localAction(action, params = {}) {
+    const response = await fetch("/ui/local-profile", {
+      method: "POST", headers: localHeaders, cache: "no-store",
+      body: JSON.stringify({action, ...params}),
+    });
+    if (!response.headers.get("Content-Type")?.includes("application/json")) {
+      throw new Error("请用 python run.py --web 启动本地服务");
+    }
+    const data = await response.json();
+    if (!data.ok) throw new Error(data.message);
+    return data;
+  }
+
+  const deleteStored = byId("deleteStored");
+  function updateStored() {
+    const empty = isStored() && !saved.options.length;
+    const manual = saved.selectedOptions[0]?.dataset.source === "manual";
+    deleteStored.classList.toggle("hidden", !saved.options.length);
+    deleteStored.disabled = manual;
+    deleteStored.title = manual ? "手动配置的账号请在配置文件中移除" : "删除当前凭据";
+    saved.classList.toggle("hidden", !saved.options.length);
+    form.classList.toggle("empty-stored", empty);
+    const submit = form.querySelector(".primary-button");
+    submit.disabled = empty;
+    submit.title = empty ? "请添加账号或切换目标类型" : "";
+  }
+
+  // Match cached sheets to the displayed identity in the fresh account list.
+  const ownerOf = item => JSON.stringify([item.source, item.name]);
+  function displayAccounts(accounts, selected) {
+    saved.replaceChildren(...accounts.map(item => {
+      const option = new Option(item.name, item.id);
+      option.dataset.source = item.source;
+      option.dataset.owner = ownerOf(item);
+      return option;
+    }));
+    if (selected && accounts.some(item => item.id === selected)) saved.value = selected;
+    updateStored();
+    restorePreview();
+  }
+
+  deleteStored.onclick = async () => {
+    const option = saved.selectedOptions[0];
+    if (!option || deleteStored.disabled) return;
+    const source = option.dataset.source;
+    const warning = source === "terminal" ? "\n该凭据也用于 API 账号池，重启服务后从池中移除。" : "";
+    if (!window.confirm("确定删除「" + option.text + "」的本地凭据？" + warning + "\n删除后需要重新扫码添加。")) return;
+    const version = ++listVersion;
+    deleteStored.disabled = saved.disabled = byId("addStored").disabled = true;
+    try {
+      const {accounts} = await localAction("delete", {account: option.value, source, confirmed: true});
+      if (lastPreview?.owner === option.dataset.owner) await forgetPreview();
+      if (version !== listVersion || !isStored()) return;
+      clearProfile();
+      displayAccounts(accounts);
+      status.textContent = "凭据已删除";
+    } catch (error) {
+      if (isStored()) status.textContent = error.message;
+    } finally {
+      saved.disabled = byId("addStored").disabled = false;
+      updateStored();
+    }
+  };
+
+  async function listAccounts(selected) {
+    const version = ++listVersion;
+    try {
+      const {accounts} = await localAction("list");
+      if (version !== listVersion || !isStored()) return;
+      const previous = accounts.find(item => ownerOf(item) === lastPreview?.owner);
+      if (lastPreview?.owner && !previous) await forgetPreview();
+      if (version === listVersion && isStored()) displayAccounts(accounts, selected || previous?.id);
+    } catch (error) {
+      if (version === listVersion && isStored()) status.textContent = error.message;
+    }
+  }
+
+  function cancelSession(session) {
+    if (session) localAction("cancel", {session}).catch(() => {});
+  }
+
+  async function loginStep(flow, action, index) {
+    try {
+      const data = await localAction(action, {session: flow.session, index});
+      if (flow !== login) {
+        if (data.session) cancelSession(data.session);
+        return;
+      }
+      if (data.session) flow.session = data.session;
+      message.textContent = data.message || "";
+      qr.classList.toggle("hidden", !data.qr);
+      if (data.qr && flow.qr !== data.qr) {
+        flow.qr = data.qr;
+        qr.src = "data:image/png;base64," + data.qr;
+      }
+      roles.replaceChildren();
+      if (data.stage === "done") {
+        dialog.close();
+        clearProfile();
+        status.textContent = data.message || "凭据已保存";
+        await listAccounts(data.id);
+      } else if (data.stage === "choose") {
+        message.textContent = "选择绑定角色";
+        data.roles.forEach((suffix, i) => {
+          const button = node("button", "ghost-button", "角色尾号 " + suffix);
+          button.onclick = () => {
+            roles.replaceChildren();
+            loginStep(flow, "choose", i);
+          };
+          roles.append(button);
+        });
+      } else if (data.stage !== "error") {
+        flow.timer = setTimeout(() => loginStep(flow, "poll"), 1200);
+      }
+    } catch (error) {
+      if (flow === login) message.textContent = error.message;
+    }
+  }
+
+  byId("addStored").onclick = () => {
+    message.textContent = "正在加载二维码…";
+    dialog.showModal();
+    login = {};
+    loginStep(login, "start");
+  };
+  byId("cancelLogin").onclick = () => dialog.close();
+  dialog.onclose = () => {
+    clearTimeout(login?.timer);
+    cancelSession(login?.session);
+    login = null;
+    roles.replaceChildren();
+    qr.classList.add("hidden");
+    qr.removeAttribute("src");
+  };
+  window.addEventListener("pagehide", () => {
+    if (login?.session) fetch("/ui/local-profile", {method:"POST", headers:localHeaders,
+      keepalive:true, body:JSON.stringify({action:"cancel", session:login.session})}).catch(() => {});
+  });
+  const matchPanel = byId("matchPanel");
+  const matchList = byId("matchList");
+  const matchDetail = byId("matchDetail");
+  const matchTabs = byId("matchTabs");
+  const matchContent = byId("matchContent");
+  let returnTo = null;
+
+  function displayModule(id) {
+    for (const button of [byId("profileNav"), byId("todayNav"), byId("matchNav"), byId("rankNav"), byId("heroesNav")]) {
+      const selected = button.id === id;
+      button.classList.toggle("is-active", selected);
+      if (selected) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    view.querySelector("h2").textContent = byId(id).textContent;
+    history.replaceState(null, "", "#" + id.replace("Nav", ""));
+  }
+
+  function resetMatch() {
+    returnTo = null;
+    view.classList.remove("in-match");
+    matchPanel.classList.add("hidden");
+    matchDetail.classList.add("hidden");
+    matchList.classList.remove("hidden");
+    matchList.replaceChildren();
+    matchContent.replaceChildren();
+    matchTabs.onclick = null;
+  }
+
+  async function fetchMatch(identity, options, render) {
+    pending?.abort();
+    const request = pending = new AbortController();
+    const finish = showProgress(request, false);
+    status.textContent = "";
+    try {
+      const local = Boolean(identity.account);
+      const response = await fetch(local ? "/ui/local-profile" : "/ui/match", {
+        method:"POST", signal:request.signal, cache:"no-store",
+        headers:{...(local ? localHeaders : {"Content-Type":"application/json"}), Accept:"application/x-ndjson"},
+        body:JSON.stringify({...identity, ...options, ...(local ? {action:"match"} : {})}),
+      });
+      const data = await readPreview(response, request.signal);
+      if (request.signal.aborted) return;
+      if (!response.ok || !data.ok) throw new Error(data.message || "无法获取对局");
+      render(data);
+    } catch (error) {
+      if (!request.signal.aborted) status.textContent = error.message;
+    } finally {
+      finish();
+      if (pending === request) pending = null;
+    }
+  }
+
+  const matchFilters = byId("matchFilters");
+  const criteria = byId("matchCriteria");
+  const matchControls = {};
+  const matchSpec = moduleSpecs.find(m => m.id === "dashen-match");
+  const suggestions = window.__OVERSTATS_UI_BOOTSTRAP__?.matchOptions || {};
+  for (const key of ["hero", "role", "map", "map_mode", "mode", "result", "sort", "limit"]) {
+    const spec = matchSpec?.fields.find(f => f.id === key);
+    const label = node("label", "", key === "result" ? "对局结果" : spec?.label || key);
+    const options = key === "result" ? ["", "胜利", "失败", "平局"].map(v => choice(v, v || "全部")) : spec?.options;
+    const control = matchControls[key] = node(options?.length ? "select" : "input");
+    control.id = "match-" + key;
+    label.append(control);
+    if (options?.length) {
+      options.forEach(o => control.add(new Option(o.label, o.value)));
+      if (key === "sort") control.title = spec.help_text;
+    } else if (key === "limit") {
+      Object.assign(control, {type:"number", min:"1", max:"20", placeholder:"1–20"});
+    } else {
+      Object.assign(control, {placeholder:"全部", maxLength:256, autocomplete:"off"});
+      const list = node("datalist");
+      list.id = control.id + "-choices";
+      for (const value of suggestions[key] || []) list.append(new Option(value, value));
+      control.setAttribute("list", list.id);
+      label.append(list);
+    }
+    criteria.append(label);
+  }
+
+  // Older running servers may serve updated HTML before registering new asset routes.
+  // Keep the native filters usable even when the optional gallery is unavailable.
+  let refreshPickers;
+  try {
+    refreshPickers = window.setupMatchPickers?.(matchControls, window.__OVERSTATS_UI_BOOTSTRAP__?.matchGallery);
+  } catch (error) {
+    console.warn("对局图标筛选加载失败，使用基础筛选", error);
+  }
+
+  function syncFight() {
+    const stadium = matchControls.mode.value.startsWith("角斗");
+    byId("matchFight").disabled = stadium;
+    if (stadium) byId("matchFight").checked = true;
+  }
+  function resetFilters(defaults = {}) {
+    for (const [key, input] of Object.entries(matchControls)) {
+      input.value = defaults[key] || (key === "limit" ? "20" : "");
+    }
+    byId("matchFight").checked = defaults.include_fight ?? true;
+    byId("matchPrevious").checked = defaults.include_previous_season ?? true;
+    syncFight();
+    refreshPickers?.();
+  }
+  matchControls.mode.onchange = syncFight;
+  byId("resetMatchFilters").onclick = () => { resetFilters(); clearProfile(); };
+  matchFilters.oninput = () => clearProfile();
+  document.addEventListener("module-defaults", event => {
+    if (event.detail === "dashen-match") {
+      resetFilters(moduleDefaults("dashen-match"));
+      if (isMatch() && !returnTo) clearProfile();
+    }
+  });
+  resetFilters(moduleDefaults("dashen-match"));
+
+  function recentMatches(identity) {
+    clearProfile();
+    matchPanel.classList.remove("hidden");
+    const filters = {};
+    for (const [key, input] of Object.entries(matchControls)) {
+      if (key !== "limit" && input.value.trim()) filters[key] = input.value.trim();
+    }
+    fetchMatch(identity, {filters, limit:Number(matchControls.limit.value || 20),
+      include_fight:byId("matchFight").checked, include_previous_season:byId("matchPrevious").checked}, ({rows}) => {
+      if (!rows.length) {
+        status.textContent = "没有符合筛选条件的对局";
+        return;
+      }
+      const wins = rows.filter(row => row.result === "胜利").length;
+      const heading = node("div", "match-heading");
+      heading.append(node("h3", "", "近期对局"), node("span", "", rows.length + " 场 · " + wins + " 胜"));
+      matchList.append(heading);
+      appendMatches(matchList, rows, (row, button) => openMatch(identity, row.id, button));
+    });
+  }
+
+  function heroBadge(name) {
+    const hero = node("span", "match-hero", name || "—");
+    if (name) {
+      const icon = new Image(30, 30);
+      icon.alt = "";
+      icon.loading = "lazy";
+      icon.onerror = () => icon.remove();
+      icon.src = "/ui/heroes/" + encodeURIComponent(name);
+      hero.prepend(icon);
+    }
+    return hero;
+  }
+
+  function appendMatches(list, rows, select, decorate) {
+    for (const row of rows) {
+        const button = node("button", "match-row");
+        button.type = "button";
+        const date = row.time ? new Date(Number(row.time)).toLocaleString("zh-CN", {
+          month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit",
+        }) : "—";
+        const hero = heroBadge(row.hero);
+        button.dataset.result = row.result;
+        button.append(node("strong", "", row.result), node("b", "", row.map),
+          hero, node("span", "", row.mode),
+          node("time", "", date), node("span", "", "›"));
+        decorate?.(button, row);
+        button.onclick = () => select(row, button);
+        list.append(button);
+    }
+  }
+
+  const explorer = byId("summaryExplorer");
+  // Older browsers lack native backdrop dismissal. Ignore drags starting inside.
+  for (const modal of document.querySelectorAll('dialog[closedby="any"]')) {
+    if ("closedBy" in modal) continue;
+    let startedOutside = false;
+    function outside(event) {
+      const r = modal.getBoundingClientRect();
+      return event.target === modal && (event.clientX < r.left || event.clientX >= r.right ||
+        event.clientY < r.top || event.clientY >= r.bottom);
+    }
+    modal.addEventListener("pointerdown", event => {
+      startedOutside = event.button === 0 && outside(event);
+    });
+    modal.addEventListener("click", event => {
+      if (startedOutside && outside(event)) modal.close();
+      startedOutside = false;
+    });
+  }
+  const art = byId("mapArt");
+  byId("explorerClose").onclick = () => explorer.close();
+  explorer.onclose = () => {
+    art.removeAttribute("src");
+    byId("explorerRows").replaceChildren();
+  };
+
+  function compareMatches(list, region, select) {
+    const toolbar = node("div", "metric-toolbar");
+    const picker = node("select", "metric-picker");
+    picker.setAttribute("aria-label", "排序指标");
+    for (const metric of region.metrics) picker.add(new Option(metric.label, metric.label));
+    picker.value = region.selectedMetric || region.metrics[0].label;
+    const order = node("button", "ghost-button");
+    order.type = "button";
+    const summary = node("div", "metric-summary");
+    summary.setAttribute("aria-live", "polite");
+    const ranking = node("div", "metric-ranking");
+    toolbar.append(node("strong", "", "按单场数据排序"), picker, order);
+    list.append(toolbar, summary, ranking);
+    let descending = true;
+    function refresh() {
+      const metric = region.metrics[picker.selectedIndex];
+      const value = row => row.stats[metric.label];
+      const format = n => {
+        if (!Number.isFinite(n)) return "—";
+        if (!metric.time) return n.toLocaleString("zh-CN", {maximumFractionDigits: 2});
+        const seconds = Math.round(n);
+        const pad = v => String(v).padStart(2, "0");
+        const hours = Math.floor(seconds / 3600);
+        return (hours ? hours + ":" : "") + pad(Math.floor(seconds / 60) % 60) + ":" + pad(seconds % 60);
+      };
+      const rows = [...region.matches].sort((a, b) => {
+        const x = value(a), y = value(b);
+        if (!Number.isFinite(x)) return Number.isFinite(y) ? 1 : 0;
+        if (!Number.isFinite(y)) return -1;
+        return descending ? y - x : x - y;
+      });
+      const valid = rows.map(value).filter(Number.isFinite);
+      const maximum = Math.max(0, ...valid);
+      const mean = valid.reduce((total, n) => total + n, 0) / valid.length;
+      order.textContent = descending ? "↓ 降序" : "↑ 升序";
+      order.title = descending ? "切换为从低到高" : "切换为从高到低";
+      summary.textContent = valid.length
+        ? "共 " + rows.length + " 场 · 场均 " + format(mean) + " · 最高 " + format(maximum) +
+          (valid.length < rows.length ? " · " + (rows.length - valid.length) + " 场暂无数据" : "")
+        : "这 " + rows.length + " 场对局均未返回该项数据";
+      ranking.replaceChildren();
+      appendMatches(ranking, rows, select, (button, row) => {
+        const n = value(row);
+        const meter = node("span", "metric-line");
+        const track = node("span", "metric-track");
+        const fill = node("span", "metric-fill");
+        fill.style.width = (maximum && Number.isFinite(n) ? 100 * n / maximum : 0) + "%";
+        track.append(fill);
+        if (!Number.isFinite(n)) track.classList.add("missing");
+        meter.append(track, node("b", "", format(n)));
+        button.append(meter);
+      });
+      explorer.scrollTop = 0;
+    }
+    order.onclick = () => { descending = !descending; refresh(); };
+    picker.onchange = refresh;
+    refresh();
+  }
+
+  function explore(region, identity, source) {
+    dismiss();
+    const rows = region.matches || [];
+    const list = byId("explorerRows");
+    list.replaceChildren();
+    byId("explorerTitle").textContent = region.title;
+    byId("mapViewer").classList.toggle("hidden", !region.mapId);
+    explorer.showModal();
+    explorer.scrollTop = 0;
+    if (region.mapId) {
+      const message = byId("mapMessage");
+      message.textContent = "正在读取地图…";
+      art.hidden = true;
+      art.alt = region.title;
+      art.onload = () => {
+        art.hidden = false;
+        message.textContent = "";
+      };
+      art.onerror = () => { message.textContent = "未找到这张地图的本地图片"; };
+      art.src = "/ui/maps/" + encodeURIComponent(region.mapId);
+    }
+    if (rows.length) {
+      const select = row => {
+        explorer.close();
+        openMatch(identity, row.id, source);
+      };
+      if (region.metrics?.length) return compareMatches(list, region, select);
+      if (region.title === "总体数据") {
+        const retry = node("button", "primary-button", "重新查询总结");
+        retry.type = "button";
+        retry.onclick = () => {
+          explorer.close();
+          form.requestSubmit();
+        };
+        list.append(node("p", "", "这份总结缺少单场统计，暂时无法排序。若重新查询后仍未更新，请重启网页服务并刷新页面。"), retry);
+      }
+      list.append(node("h4", "", "相关对局 · " + rows.length + " 场"));
+      appendMatches(list, rows, select);
+    }
+  }
+
+  function closeMatch() {
+    if (!returnTo) return;
+    pending?.abort();
+    const {button, scroll, top, left} = returnTo;
+    returnTo = null;
+    matchTabs.onclick = null;
+    status.textContent = "";
+    matchDetail.classList.add("hidden");
+    matchList.classList.remove("hidden");
+    matchPanel.classList.toggle("hidden", !isMatch());
+    matchContent.replaceChildren();
+    view.classList.remove("in-match");
+    displayModule(isMatch() ? "matchNav" : isSummary() ? "todayNav" : "profileNav");
+    result.scrollTo(left, top);
+    window.scrollTo(0, scroll);
+    button.focus({preventScroll:true});
+  }
+  byId("matchBack").onclick = closeMatch;
+
+  function interactiveBoard(model) {
+    const board = node("div", "live-board");
+    const columns = {kill:"消灭", assist:"助攻", death:"阵亡", heroDamage:"伤害", cure:"治疗", resistDamage:"抵挡"};
+    const extra = {finalHit:"最后一击", soloKills:"单独消灭", damageTaken:"承受伤害",
+      healingTaken:"受到治疗", targetCompetingTime:"目标争夺时间（秒）"};
+    const format = value => value == null ? "—" : value.toLocaleString("zh-CN");
+    const score = model.score.every(v => v != null) ? model.score.join(" : ") + "　" : "";
+    board.append(node("div", "live-meta", score + model.duration + "　·　点击列名排序，点击玩家展开详情"));
+    model.teams.forEach((team, side) => {
+      if (!team.length) return;
+      const section = node("section", "live-team");
+      section.dataset.side = side;
+      const heading = node("div", "live-line live-head");
+      heading.append(node("strong", "", (side ? "对方" : "我方") + " · " + team.length + " 人"));
+      const body = node("div", "");
+      const entries = team.map(player => {
+        const row = node("div", "live-entry");
+        const toggle = node("button", "live-line");
+        toggle.type = "button";
+        const name = node("span", "live-name");
+        const badge = heroBadge(player.hero);
+        badge.append(node("small", "", player.role));
+        name.append(node("b", "", player.name + (player.focus ? " · 本人" : "")), badge);
+        toggle.append(name);
+        const detail = node("div", "live-extra");
+        detail.hidden = true;
+        const stats = player.stats;
+        for (const key of Object.keys(columns)) {
+          const value = stats[key];
+          const best = key !== "death" && value > 0 && team.every(p => (p.stats[key] ?? 0) <= value);
+          const cell = node("span", best ? "live-best" : "", format(value));
+          if (best) cell.title = "队内最高";
+          toggle.append(cell);
+        }
+        for (const [key, label] of Object.entries(extra)) {
+          if (stats[key] != null) detail.append(node("span", "", label + " " + format(stats[key])));
+        }
+        for (const key of ["heroDamage", "cure", "resistDamage"]) {
+          if (team.some(p => p.stats[key] == null)) continue;
+          const total = team.reduce((sum, p) => sum + p.stats[key], 0);
+          if (total) detail.append(node("span", "", columns[key] + "占比 " + (100 * stats[key] / total).toFixed(1) + "%"));
+        }
+        if (!detail.childElementCount) detail.textContent = "本场未提供额外统计";
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.onclick = () => {
+          detail.hidden = !detail.hidden;
+          toggle.setAttribute("aria-expanded", String(!detail.hidden));
+        };
+        row.append(toggle, detail);
+        body.append(row);
+        return {row, stats};
+      });
+      let sortKey, direction;
+      for (const [key, label] of Object.entries(columns)) {
+        const button = node("button", "", label);
+        button.type = "button";
+        button.onclick = () => {
+          direction = sortKey === key ? -direction : -1;
+          sortKey = key;
+          for (const el of heading.querySelectorAll("button")) el.removeAttribute("data-order");
+          button.dataset.order = direction === 1 ? "↑" : "↓";
+          const sorted = [...entries].sort((a, b) => {
+            const x = a.stats[key], y = b.stats[key];
+            return x == null || y == null ? Number(x == null) - Number(y == null) : direction * (x - y);
+          });
+          body.replaceChildren(...sorted.map(item => item.row));
+        };
+        heading.append(button);
+      }
+      section.append(heading, body);
+      board.append(section);
+    });
+    return board;
+  }
+
+  function interactiveHeroes(heroes) {
+    const panel = node("div", "live-personal");
+    const choices = node("div", "live-choices");
+    const search = node("input", "");
+    search.type = "search";
+    search.placeholder = "筛选统计指标";
+    search.setAttribute("aria-label", search.placeholder);
+    const grid = node("div", "live-metrics");
+    let current;
+    function filter() {
+      grid.replaceChildren();
+      for (const metric of current.metrics) {
+        if (!metric.label.includes(search.value.trim())) continue;
+        const tile = node("div", "");
+        tile.append(node("span", "", metric.label), node("b", "", metric.value_text));
+        if (metric.avg_ratio != null) {
+          const delta = (metric.avg_ratio - 1) * 100;
+          tile.append(node("small", "", "参考均值 " + metric.avg_text + " · " + (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"));
+        }
+        grid.append(tile);
+      }
+      if (!grid.childElementCount) grid.append(node("p", "", current.metrics.length ? "没有匹配的指标" : "暂无可识别指标，请查看原图"));
+    }
+    search.oninput = filter;
+    for (const hero of heroes) {
+      const button = node("button", "");
+      button.type = "button";
+      button.append(heroBadge(hero.name));
+      if (hero.seconds) button.append(node("small", "", Math.floor(hero.seconds / 60) + "分" + hero.seconds % 60 + "秒"));
+      button.onclick = () => {
+        current = hero;
+        for (const el of choices.children) el.setAttribute("aria-pressed", String(el === button));
+        filter();
+      };
+      choices.append(button);
+    }
+    choices.firstElementChild.click();
+    panel.append(choices, search, grid);
+    return panel;
+  }
+
+  function openMatch(identity, id, button) {
+    dismiss();
+    if (!identity) {
+      status.textContent = "请先查询玩家，再打开对局";
+      fields.player.focus();
+      return;
+    }
+    returnTo = {button, scroll:window.scrollY, top:result.scrollTop, left:result.scrollLeft};
+    byId("matchBack").textContent = "← 返回" + (isMatch() ? "对局列表" : isSummary() ? "总结" : "玩家资料");
+    displayModule("matchNav");
+    view.classList.add("in-match");
+    matchPanel.classList.remove("hidden");
+    matchList.classList.add("hidden");
+    matchDetail.classList.remove("hidden");
+    matchTabs.classList.add("hidden");
+    byId("matchTitle").textContent = "单场对局";
+    byId("matchMap").classList.add("hidden");
+    matchContent.replaceChildren();
+    window.scrollTo(0, 0);
+    byId("matchBack").focus({preventScroll:true});
+    fetchMatch(identity, {match_id:id}, data => {
+      byId("matchTitle").textContent = data.map;
+      byId("matchMap").classList.toggle("hidden", !data.mapId);
+      byId("matchMap").onclick = () => explore({mapId:data.mapId, title:data.map});
+      matchTabs.classList.remove("hidden");
+      const review = node("div", "match-review");
+      const generate = node("button", "primary-button", "生成锐评");
+      const scores = data.scores;
+      if (scores) {
+        review.append(node("h4", "", "对局评分（本地统计）"), node("p", "",
+          "抗压 " + scores.anti_pressure + " · 配合 " + scores.teamwork +
+          " · 进攻 " + scores.aggressiveness + " · 对局质量 " + scores.match_quality));
+      }
+      if (data.ai_ready === false) {
+        review.append(node("p", "", "AI 锐评尚未启用。请在服务端配置 ANALYSIS_BASE_URL 和 ANALYSIS_API_KEY 后重启服务。"));
+      } else {
+        review.append(node("p", "", "生成时会将双方战绩和个人英雄统计发送给已配置的 AI 服务，玩家昵称会替换为代号。"), generate);
+      }
+      generate.onclick = async () => {
+        generate.disabled = true;
+        await fetchMatch(identity, {match_id:id, review:true}, response => {
+          review.replaceChildren();
+          for (const [title, text] of response.sections) {
+            review.append(node("h4", "", title), node("p", "", text));
+          }
+        });
+        generate.disabled = false;
+      };
+      const model = data.interactive;
+      const views = {
+        board: model?.teams.some(team => team.length) && interactiveBoard(model),
+        personal: model?.heroes.length && interactiveHeroes(model.heroes),
+      };
+      function show(tab) {
+        for (const el of matchTabs.children) el.setAttribute("aria-pressed", String(el.dataset.tab === tab));
+        if (tab === "review") {
+          matchContent.replaceChildren(data.fight ? node("p", "", "角斗领域暂不支持 AI 锐评") : review);
+        } else if (!data[tab]) {
+          matchContent.replaceChildren(node("p", "", "本场未返回个人英雄数据"));
+        } else {
+          const image = new Image();
+          image.alt = tab === "board" ? "双方单场战绩" : "个人英雄数据";
+          image.src = data[tab];
+          image.title = "点击放大或还原";
+          image.tabIndex = 0;
+          image.onclick = () => image.classList.toggle("expanded");
+          image.onkeydown = event => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              image.click();
+            }
+          };
+          if (views[tab]) {
+            const original = node("details", "live-original");
+            original.append(node("summary", "", "查看战报原图"), image);
+            matchContent.replaceChildren(views[tab], original);
+          } else {
+            matchContent.replaceChildren(image);
+          }
+        }
+      }
+      matchTabs.onclick = event => {
+        if (event.target.dataset.tab) show(event.target.dataset.tab);
+      };
+      show("board");
+    });
+  }
+
+  function selectModule(daily, match = false, rank = false, heroes = false) {
+    if (returnTo) closeMatch();
+    if (heroes && !cloud) { status.textContent = "英雄云图加载失败，请刷新页面"; return; }
+    if (rank && !ranks) {
+      status.textContent = "段位历史加载失败，请刷新页面。若仍失败，请重启本地网页服务。";
+      return;
+    }
+    if (isSummary() === daily && isMatch() === match && isRank() === rank && isCloud() === heroes) return;
+    ++listVersion;
+    clearProfile();
+    lastPreview = null;
+    moduleId = view.dataset.previewModule = heroes ? "dashen-hero-treemap" : rank ? "dashen-rank-history" : match ? "dashen-match" : daily ? "dashen-summary-today" : "dashen-profile";
+    ranks?.configure(rank, moduleDefaults(moduleId));
+    matchFilters.disabled = !match;
+    matchFilters.classList.toggle("hidden", !match);
+    displayModule(heroes ? "heroesNav" : rank ? "rankNav" : match ? "matchNav" : daily ? "todayNav" : "profileNav");
+    periods.classList.toggle("hidden", !daily);
+    setPeriod("today");
+    const custom = daily || match || rank;
+    byId("sampleButton").classList.toggle("hidden", custom || heroes);
+    for (const input of [fields.season, fields.mode, fields.previous]) {
+      input.disabled = custom;
+      (input.closest("label") || input).classList.toggle("hidden", custom);
+    }
+    cloud?.configure(heroes, moduleDefaults(moduleId));
+    if (heroes && cloud.mini) {
+      if (fields.target.value !== "bnet_id") {
+        fields.target.value = "bnet_id";
+        fields.target.onchange();
+      }
+    } else if (match || rank || heroes) {
+      if (!localOption.hidden && !fields.player.value && !isStored()) {
+        fields.target.value = "stored";
+        fields.target.onchange();
+      } else if (isStored() && !saved.value) listAccounts();
+    } else openProfile();
+  }
+  byId("heroesNav").onclick = () => selectModule(false, false, false, true);
+  byId("rankNav").onclick = () => selectModule(false, false, true);
+  byId("matchNav").onclick = () => selectModule(false, true);
+  byId("profileNav").onclick = () => selectModule(false);
+  byId("todayNav").onclick = () => selectModule(true);
+  function clearProfile() {
+    resetMatch();
+    ++revision;
+    pending?.abort();
+    dismiss();
+    controls.classList.add("hidden");
+    result.replaceChildren();
+    status.textContent = "";
+  }
+  saved.onchange = () => { clearProfile(); updateStored(); restorePreview(); };
   fields.target.onchange = () => {
+    clearProfile();
+    fields.player.disabled = isStored();
+    fields.player.classList.toggle("hidden", isStored());
+    byId("savedControls").classList.toggle("hidden", !isStored());
+    saved.replaceChildren();
+    updateStored();
+    if (isStored()) listAccounts();
     fields.player.value = "";
     const secret = fields.target.value === "customer_token";
     fields.player.type = secret ? "password" : "text";
     fields.player.placeholder = secret ? "customer_token" : "Player#12345";
+    if (!isStored()) restorePreview();
   };
 
   function node(tag, className, text) {
@@ -757,10 +1832,18 @@
     tip.style.top = Math.max(edge, y) + "px";
   }
 
+  function regionAction(region) {
+    if (region.metrics) return "按" + (region.selectedMetric || "指标") + "排序";
+    if (region.mapId) return "查看地图";
+    if (region.matches?.length) return "查看 " + region.matches.length + " 场对局";
+    return region.fields["对局编号"] ? "查看对局" : "";
+  }
+
   function reveal(button, region) {
     if (pinned && pinned !== button) return;
     active = button;
-    tip.replaceChildren(node("strong", "", region.title));
+    const action = regionAction(region);
+    tip.replaceChildren(node("strong", "", region.title + (action ? " · 点击" + action : "")));
     for (const [key, value] of Object.entries(region.fields)) {
       const text = key === "开始时间" ? new Date(value * 1000).toLocaleString("zh-CN") : value;
       tip.append(node("span", "", key), node("b", "", text));
@@ -768,11 +1851,14 @@
     positionTip();
   }
 
-  function addRegion(sheet, image, region) {
+  function addRegion(sheet, image, region, identity) {
     const [x, y, w, h] = region.box;
     const button = node("button", "sheet-region");
     button.type = "button";
-    button.setAttribute("aria-label", region.title);
+    const matchId = region.fields["对局编号"];
+    const action = regionAction(region);
+    button.setAttribute("aria-label", region.title + (action ? "，" + action : ""));
+    if (region.mapId || region.matches?.length) button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-pressed", "false");
     button.setAttribute("aria-describedby", "sheetTip");
     Object.assign(button.style, {
@@ -792,6 +1878,8 @@
       if (!pinned && active === button) dismiss();
     };
     button.onclick = () => {
+      if (region.mapId || region.matches?.length) return explore(region, identity, button);
+      if (matchId) return openMatch(identity, String(matchId), button);
       const toggle = pinned === button;
       dismiss();
       if (toggle) return;
@@ -826,55 +1914,181 @@
     if (!event.target.closest(".sheet-region, .sheet-controls")) dismiss();
   });
 
-  async function loadSheet(payload) {
+  function showProgress(request, cached) {
+    const progress = byId("queryProgress");
+    const stage = byId("queryStage");
+    const track = progress.querySelector(".query-track");
+    track.removeAttribute("aria-valuenow");
+    track.style.removeProperty("--stage-width");
+    const started = performance.now();
+    const tick = () => {
+      const seconds = Math.floor((performance.now() - started) / 1000);
+      byId("queryElapsed").textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    };
+    const timer = setInterval(tick, 1000);
+    tick();
+    stage.textContent = cached ? "正在读取缓存…" : "正在发送请求…";
+    progress.classList.remove("hidden");
+    result.setAttribute("aria-busy", "true");
+    function finish() {
+      clearInterval(timer);
+      if (pending !== request) return;
+      progress.classList.add("hidden");
+      result.removeAttribute("aria-busy");
+    }
+    request.signal.addEventListener("abort", finish, {once:true});
+    return finish;
+  }
+
+  async function readPreview(response, signal) {
+    const type = response.headers.get("Content-Type") || "";
+    if (type.includes("application/json")) return response.json();
+    if (!type.includes("application/x-ndjson")) throw new Error("请连接完整的 Overstats 服务后查询");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const {value, done} = await reader.read();
+        if (done || signal.aborted) break;
+        buffer += value;
+        let end;
+        while ((end = buffer.indexOf("\n")) !== -1) {
+          const item = JSON.parse(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+          if (!item.stage) return item;
+          const track = document.querySelector("#queryProgress .query-track");
+          if (item.step) {
+            track.setAttribute("aria-valuenow", item.step);
+            track.style.setProperty("--stage-width", (item.step * 10) + "%");
+          }
+          byId("queryStage").textContent = item.stage === "receiving" ? "正在接收结果…" : item.stage + "…";
+        }
+      }
+      throw new Error("查询连接已中断");
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function loadSheet(payload, cached = null) {
+    ++revision;
     pending?.abort();
     const request = pending = new AbortController();
     dismiss();
-    status.textContent = "正在加载…";
-    controls.classList.add("hidden");
-    result.replaceChildren();
+    status.textContent = "";
+    const finishProgress = showProgress(request, cached);
     try {
-      const response = await fetch(payload ? "/ui/profile" : "/ui/profile/sample", {
-        signal: request.signal,
-        ...(payload ? {method:"POST", headers:{"Content-Type":"application/json"},
-          body:JSON.stringify(payload)} : {}),
-      });
-      if (!response.headers.get("Content-Type")?.includes("application/json")) {
-        throw new Error("请连接完整的 Overstats 服务后查询");
+      let data = cached;
+      if (!data) {
+        const local = Boolean(payload?.action);
+        const response = await fetch(local ? "/ui/local-profile" : isSummary() ? "/ui/today" : payload ? "/ui/profile" : "/ui/profile/sample", {
+          signal: request.signal,
+          ...(payload ? {method:"POST", headers:{...(local ? localHeaders : {"Content-Type":"application/json"}), Accept:"application/x-ndjson",
+            ...(historySwitch.checked ? {"X-Preview-History":historyId} : {})},
+            body:JSON.stringify(payload)} : {}),
+        });
+        data = await readPreview(response, request.signal);
+        if (!response.ok || !data.ok || !data.image) throw new Error(data.message || "未获取到玩家资料");
       }
-      const data = await response.json();
-      if (!response.ok || !data.ok || !data.image) throw new Error(data.message || "未获取到玩家资料");
       const image = new Image();
-      image.alt = "玩家资料";
+      if (request.signal.aborted) return;
+      const track = document.querySelector("#queryProgress .query-track");
+      track.setAttribute("aria-valuenow", "10");
+      track.style.setProperty("--stage-width", "100%");
+      byId("queryStage").textContent = "正在显示预览…";
+      image.alt = view.querySelector("h2").textContent;
       image.src = "data:image/png;base64," + data.image;
       await image.decode();
       if (request.signal.aborted) return;
       const sheet = node("div", "profile-sheet");
       sheet.append(image);
-      for (const region of data.regions) addRegion(sheet, image, region);
+      const source = payload || (cached?.target === "stored" ? {account:saved.value}
+        : cached?.player ? {bnet_id:cached.player} : null);
+      const identity = source?.account ? {account:source.account}
+        : source?.bnet_id ? {bnet_id:source.bnet_id}
+        : source?.customer_token ? {customer_token:source.customer_token} : null;
+      for (const region of data.regions) {
+        addRegion(sheet, image, region, identity);
+        for (const metric of region.metrics || []) {
+          addRegion(sheet, image, {...region, box:metric.box, selectedMetric:metric.label}, identity);
+        }
+      }
       result.replaceChildren(sheet);
       result.scrollTo(0, 0);
-      byId("sheetLabel").textContent = payload ? "" : "示例数据";
+      if (payload) {
+        lastPreview = {
+          image: data.image, regions: data.regions, time: Date.now(),
+          target: fields.target.value, player: payload.bnet_id,
+          owner: payload.account ? saved.selectedOptions[0].dataset.owner : undefined,
+          scope: payload.scope, date: payload.date, end_date: payload.end_date,
+          season: payload.season, mode: payload.mode, previous: payload.include_previous_season,
+        };
+        previewStore(moduleId, "put", lastPreview).catch(() => {
+          if (result.contains(sheet)) status.textContent = "浏览器存储不可用，仅在当前页面保留结果";
+        });
+      }
+      byId("clearPreview").classList.toggle("hidden", !lastPreview);
+      byId("sheetLabel").textContent = cached ? "上次查询 " + new Date(cached.time).toLocaleString("zh-CN")
+        : payload ? "" : "示例数据";
       controls.classList.remove("hidden");
-      status.textContent = "";
-      scale(Math.min(5, Math.max(1, 1100 / result.clientWidth)));
+      const hasMetrics = data.regions.some(region => region.metrics?.length);
+      status.textContent = isSummary() && !hasMetrics
+        ? (cached ? "请重新查询总结，启用总体数据排序和进度条。"
+          : "服务未返回单场统计，请重启网页服务并刷新页面后重新查询。") : "";
+      scale(result.clientWidth ? Math.min(5, Math.max(1, 1100 / result.clientWidth)) : 1);
     } catch (error) {
       if (!request.signal.aborted) status.textContent = error.message;
     } finally {
+      finishProgress();
+      if (settings.open && pending === request) refreshHistory();
+      if (pending === request) pending = null;
+    }
+  }
+
+  async function loadInteractiveStats(identity, renderer, title) {
+    clearProfile();
+    const request = pending = new AbortController();
+    const finish = showProgress(request, false);
+    byId("queryStage").textContent = "正在查询" + title + "…";
+    try {
+      await renderer.load(identity, request.signal);
+    } catch (error) {
+      if (!request.signal.aborted) status.textContent = error.message;
+    } finally {
+      finish();
       if (pending === request) pending = null;
     }
   }
 
   byId("sampleButton").onclick = () => loadSheet();
+  byId("clearPreview").onclick = () => {
+    clearProfile();
+    forgetPreview();
+  };
   form.onsubmit = event => {
     event.preventDefault();
     const target = fields.player.value.trim();
-    if (!target) return fields.player.focus();
+    if (isStored() && !saved.value) return;
+    if (!isStored() && !target) return fields.player.focus();
     const key = fields.target.value;
-    const payload = {[key]: key === "bnet_id" ? target.replace(/＃/g, "#") : target,
+    const identity = isStored() ? {action:isSummary() ? "today" : "profile", account:saved.value}
+      : {[key]: key === "bnet_id" ? target.replace(/＃/g, "#") : target};
+    if (isCloud()) return loadInteractiveStats(identity, cloud, "英雄云图");
+    if (isRank()) return loadInteractiveStats(identity, ranks, "段位历史");
+    if (isMatch()) return recentMatches(isStored() ? {account:saved.value} : identity);
+    if (isSummary()) return loadSheet({...identity, scope, ...(scope === "date" ? {date:dateInput.value, end_date:endInput.value || undefined} : {})});
+    const payload = {...identity,
       include_previous_season: fields.previous.checked, mode: fields.mode.value};
     if (fields.season.value) payload.season = Number(fields.season.value);
     loadSheet(payload);
   };
-  if (location.hash === "#profile") switchMode(true);
+  function applyPreviewRoute() {
+    const route = location.hash;
+    if (!route) return switchMode(false);
+    if (!["#profile", "#today", "#match", "#rank", "#heroes"].includes(route)) return;
+    switchMode(true);
+    selectModule(route === "#today", route === "#match", route === "#rank", route === "#heroes");
+  }
+  window.addEventListener("hashchange", applyPreviewRoute);
+  applyPreviewRoute();
 })();

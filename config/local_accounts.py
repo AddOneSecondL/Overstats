@@ -17,8 +17,8 @@ def needs_first_login(accounts):
             and all(is_example(item) for item in accounts))
 
 
-def merged_accounts(configured):
-    files = sorted(ACCOUNT_DIR.glob("*.json"))
+def merged_accounts(configured, *, directory=None):
+    files = sorted((directory or ACCOUNT_DIR).glob("*.json"))
     if not files or not isinstance(configured, (list, tuple)):
         return configured
     # Skip the sample included in a fresh checkout once a real account exists.
@@ -39,24 +39,25 @@ def merged_accounts(configured):
     return accounts
 
 
-def check_new_account(configured, role_id, name):
-    for index, item in enumerate(merged_accounts(configured), 1):
+def check_new_account(configured, role_id, name, *, directory=None):
+    for index, item in enumerate(merged_accounts(configured, directory=directory), 1):
         if str(item.get("role_id")) == str(role_id):
             raise ValueError("该 role_id 已存在，未覆盖原账号。")
         if (str(item.get("name") or "").strip() or f"account-{index}") == name:
             raise ValueError("账号名称已存在，请换一个名称。")
 
 
-def save_account(configured, role_id, name, token):
+def save_account(configured, role_id, name, token, *, directory=None):
     if type(role_id) is not int or role_id <= 0 or not name.strip() or not token.strip():
         raise ValueError("账号信息不完整。")
-    check_new_account(configured, role_id, name)
-    ACCOUNT_DIR.mkdir(mode=0o700, exist_ok=True)
+    directory = directory or ACCOUNT_DIR
+    check_new_account(configured, role_id, name, directory=directory)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Publish the complete file without overwriting a concurrent addition.
-    pending = tempfile.NamedTemporaryFile(dir=ACCOUNT_DIR, delete=False, mode="w", encoding="utf-8")
+    pending = tempfile.NamedTemporaryFile(dir=directory, delete=False, mode="w", encoding="utf-8")
     try:
         with pending:
             json.dump(dict(name=name, role_id=role_id, token=token), pending, ensure_ascii=False)
-        os.link(pending.name, ACCOUNT_DIR / f"{role_id}.json")
+        os.link(pending.name, directory / f"{role_id}.json")
     finally:
         Path(pending.name).unlink(missing_ok=True)

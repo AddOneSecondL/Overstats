@@ -885,6 +885,7 @@ class PatchNotesRequests:
         self.timeout_seconds = float(timeout_seconds)
         self.headers = dict(headers or REQUEST_HEADERS)
         self.today_factory = today_factory or dt.date.today
+        self._configured_proxy_flag = use_international_proxy is None
         self.use_international_proxy = bool(
             getattr(app_config, "PATCH_NOTES_USE_INTERNATIONAL_PROXY", False)
             if use_international_proxy is None
@@ -895,7 +896,9 @@ class PatchNotesRequests:
         ).strip()
 
     def proxy_for_source(self, source_key: str) -> str:
-        if source_key == "en" and self.use_international_proxy and self.international_proxy:
+        enabled = (getattr(app_config, "PATCH_NOTES_USE_INTERNATIONAL_PROXY", False)
+                   if self._configured_proxy_flag else self.use_international_proxy)
+        if source_key == "en" and enabled and self.international_proxy:
             return self.international_proxy
         return ""
 

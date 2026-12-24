@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..hero_portrait import portrait_backdrop
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
@@ -234,6 +235,7 @@ def _load_hero_icon(payload: Dict[str, Any], *, size: int, ring_color: tuple[int
         return None
     mask = Image.new("L", icon.size, 0)
     ImageDraw.Draw(mask).ellipse((0, 0, icon.size[0], icon.size[1]), fill=255)
+    icon = portrait_backdrop(icon)
     icon.putalpha(mask)
     outer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     outer_draw = ImageDraw.Draw(outer)

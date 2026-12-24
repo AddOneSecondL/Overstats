@@ -14,6 +14,7 @@ smoke-*
 LOCAL_BUILD_RESULT.md
 accounts*.json
 **/accounts*.json
+config/local_accounts/
 build-*.log
 benchmark-*.log
 SCF_V5_BENCHMARK.md

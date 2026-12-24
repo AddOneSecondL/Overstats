@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from ..preview_progress import report
+from ..preview_history import detail as cached_detail
+
 import asyncio
 from dataclasses import dataclass
 import datetime as dt
@@ -282,6 +285,7 @@ class DashenProfileRequests:
         self.api_client = api_client or dashen_api_client
 
     async def get_profile_bundle(self, query: DashenProfileQuery) -> DashenProfileBundle:
+        report("正在获取玩家名片", 2)
         card = await self.api_client.query_card(query.customer_token)
 
         if query.season is None:
@@ -295,6 +299,7 @@ class DashenProfileRequests:
         last_request_season: Optional[int] = None
 
         for logical_season in logical_seasons:
+            report(f"正在获取第 {logical_season} 赛季竞技和快速数据", 3)
             sport_payload, leisure_payload, request_season = await self.get_count_payload_pair(
                 query.customer_token,
                 logical_season=logical_season,
@@ -412,10 +417,12 @@ class DashenProfileRequests:
         return None
 
     async def get_match_detail(self, customer_token: str, match_id: str) -> Dict[str, Any]:
-        return await self.api_client.query_match_info(customer_token, str(match_id))
+        return await cached_detail(customer_token, match_id, False,
+                                   lambda: self.api_client.query_match_info(customer_token, str(match_id)))
 
     async def get_fight_match_detail(self, customer_token: str, match_id: str) -> Dict[str, Any]:
-        return await self.api_client.fight_query_match_info(customer_token, str(match_id))
+        return await cached_detail(customer_token, match_id, True,
+                                   lambda: self.api_client.fight_query_match_info(customer_token, str(match_id)))
 
     async def list_stadium_match_page(
         self,

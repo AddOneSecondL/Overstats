@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..preview_progress import report
+
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional
 
@@ -37,6 +39,28 @@ class DashenSummaryModule:
         self.requests = DashenSummaryRequests()
         self.search_module = search_module or bnet_search_module
 
+    async def preview_summary(self, query, options, client=None):
+        import base64
+        from .engine import _load_runtime
+        from .preview_period import resolve_period
+
+        scope = options.get("scope", "today")
+        start, end = resolve_period(scope, options.get("date"), end_date=options.get("end_date"))
+        query = replace(query, scope=scope,
+                        preview_period=(start.isoformat(), end.isoformat()))
+
+        runtime = _load_runtime().dashen
+        regions = []
+        binding = runtime.preview_client.set(client)
+        capture = runtime.preview_regions.set(regions)
+        try:
+            result = await self.query_summary(query)
+            return {"ok": True, "image": base64.b64encode(result.image_bytes).decode("ascii"),
+                    "regions": regions}
+        finally:
+            runtime.preview_regions.reset(capture)
+            runtime.preview_client.reset(binding)
+
     async def query_summary(self, query: DashenSummaryQuery) -> DashenSummaryOutput:
         theme = query.theme.strip().lower()
         if theme != "auto" and theme not in SUMMARY_THEME_VARIANTS:
@@ -47,6 +71,7 @@ class DashenSummaryModule:
                 details={"supported_themes": ["auto", *SUMMARY_THEME_VARIANTS]},
             )
         query = replace(query, theme=theme)
+        report("正在查找战网 ID" if not query.customer_token else "正在读取玩家信息", 1)
         query, resolved_bnet = await self._resolve_query(query)
         worker_result = await self.requests.render_summary(query)
         image_bytes, image_media_type = decode_summary_image_base64(worker_result.image_base64)

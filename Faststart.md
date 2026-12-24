@@ -13,6 +13,12 @@
     python -m pip install -r requirements.txt
     python run.py
 
+## 本机网页扫码
+
+执行 `python run.py --web`，打开 `http://127.0.0.1:18080/#profile`。在「网页预览」的「玩家资料」中选择「已存储凭据」，点击「添加」，使用网易大神 APP 扫码并确认。绑定多个角色时选择角色尾号。
+
+网页会列出本机手动配置、终端扫码和网页扫码保存的账号。网页新增的凭据保存在 `config/local_accounts/web/`，仅用于本人资料预览，不加入 API 账号池。请勿分享或上传该目录。网页模式只监听本机，不启动后台榜单同步。
+
 ## 终端扫码登录（纯 Python，无需浏览器）
 
 默认扫码功能使用纯 Python（`httpx` + `Pillow` + `wasmtime`），不需要 Playwright、浏览器或 `zxing-cpp`。

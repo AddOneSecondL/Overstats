@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+from ...constants.ranks import RAW_RANK_ID_TO_NAME, rank_name_cn, raw_rank_score_parts
 from ..appreciation import load_appreciation_icon
 from ..map_modes import draw_map_mode_icon
 
 from ..subroles import draw_subrole_badge, get_subrole
 
+from ..hero_portrait import portrait_backdrop
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
@@ -145,7 +147,7 @@ def _rounded_mask(size: int, radius: float) -> Any:
 
 def _paste_circle(canvas: Any, draw: Any, image: Any, x: int, y: int, size: int, ring_color: Any, ring_width: float) -> None:
     fitted = _cover_fit(image.convert("RGBA"), (size, size))
-    canvas.paste(fitted, (x, y), _rounded_mask(size, size / 2))
+    canvas.paste(portrait_backdrop(fitted), (x, y), _rounded_mask(size, size / 2))
     draw.ellipse((x - 1, y - 1, x + size, y + size), outline=ring_color, width=ring_width)
 
 
@@ -233,10 +235,31 @@ def _region(draw, x, y, width, height, title, **fields):
                         "fields": {k: v for k, v in fields.items() if v not in (None, "")}})
 
 
+def _preview_rank(score, name, tier):
+    parts = raw_rank_score_parts(score)
+    if not parts and not name:
+        return None
+    label = rank_name_cn(name or RAW_RANK_ID_TO_NAME[parts[0]])
+    division = _safe_int(tier) or (parts[1] if parts else 0)
+    return f"{label} {division}" if 1 <= division <= 5 else label
+
+
+def _relative_change(value, baseline):
+    base = _safe_float(baseline)
+    if value in (None, "") or base <= 0:
+        return None
+    try:
+        return f"{float(value) / base - 1:+.1%}"
+    except (ValueError, TypeError):
+        return None
+
+
 def _hero_region(draw, x, y, width, height, name, row):
     if getattr(draw, "web_regions", None) is not None:
+        average = round(row.game_time / row.match_sum) if row.match_sum > 0 and row.game_time > 0 else None
         _region(draw, x, y, width, height, name, 英雄等级=row.hero_level,
                 使用时长=f"{int(row.game_time // 3600)} 小时 {int(row.game_time // 60 % 60)} 分钟",
+                场均使用时长=f"{average // 60} 分 {average % 60:02d} 秒" if average is not None else None,
                 胜场=f"{row.win_sum} / {row.match_sum}", 胜率=f"{row.win_rate:g}%",
                 地区排名=" · ".join(f"{b.province} #{b.rank_num}" for b in row.billboards))
 
@@ -545,16 +568,19 @@ def _draw_stats_card(canvas: Any, draw: Any, payload_data: Dict[str, Any], x: in
         "death": (radar_source.get("aveDeath"), server.get("death"), STR_STAT_SURVIVE),
     }
 
-    labels: list[tuple[str, Any, Any, Any, Any]] = [
-        (STR_STAT_KILL, summary.get("aveKill", 0), recent.get("aveKill", 0), server.get("kill", 0), (server.get("maxKill") or 1) * 1.2),
-        (STR_STAT_DAMAGE, summary.get("aveHeroDamage", 0), recent.get("aveDamage", 0), server.get("damage", 0), (server.get("maxDamage") or 1) * 1.1),
-        (STR_STAT_CURE, summary.get("aveCure", 0), recent.get("aveCure", 0), server.get("cure", 0), (server.get("maxCure") or 1) * 1.1),
-        (STR_STAT_RESIST, summary.get("aveResistDamage", 0), recent.get("aveResistDamage", 0), server.get("resistDamage", 0), (server.get("maxResistDamage") or 1) * 1.1),
+    labels = [
+        (STR_STAT_KILL, "aveKill", "aveKill", "kill", "maxKill", 1.2),
+        (STR_STAT_DAMAGE, "aveHeroDamage", "aveDamage", "damage", "maxDamage", 1.1),
+        (STR_STAT_CURE, "aveCure", "aveCure", "cure", "maxCure", 1.1),
+        (STR_STAT_RESIST, "aveResistDamage", "aveResistDamage", "resistDamage", "maxResistDamage", 1.1),
     ]
     curr_y = y + CARD_HEAD
-    for label, val_ave, val_recent, val_server, val_max in labels:
-        _region(draw, x + 16, curr_y, 444, 71, label, 场均=val_ave, 近期=val_recent, 全服=val_server)
-        _draw_stat_group(draw, x + 26, curr_y, label, val_ave, val_recent, val_server, val_max, series)
+    for label, avg_key, recent_key, server_key, max_key, factor in labels:
+        avg, latest, standard = summary.get(avg_key), recent.get(recent_key), server.get(server_key)
+        _region(draw, x + 16, curr_y, 444, 71, label, 场均=avg, 近期=latest, 全服=standard,
+                近期较场均=_relative_change(latest, avg), 场均较全服=_relative_change(avg, standard))
+        _draw_stat_group(draw, x + 26, curr_y, label, avg or 0, latest or 0, standard or 0,
+                         (server.get(max_key) or 1) * factor, series)
         curr_y += 72
 
     _region(draw, x + 464, y + CARD_HEAD, width - 474, 286, "数据概览",
@@ -731,6 +757,8 @@ def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], b
         if entry:
             _region(draw, x1 + 12, row_center - pitch // 2, x2 - x1 - 24, pitch - 1,
                     (STR_ROLE_TANK, STR_ROLE_DPS, STR_ROLE_HEALER, STR_ROLE_OPEN)[index],
+                    当前段位=_preview_rank(entry.score, entry.rank_name, entry.tier),
+                    最高段位=_preview_rank(entry.max_score, entry.max_rank_name, entry.max_tier),
                     当前分数=entry.score, 最高分数=entry.max_score, 历史赛季=entry.history_season,
                     胜场=f"{entry.win_sum} / {entry.match_sum}",
                     胜率=f"{entry.win_sum / entry.match_sum:.1%}" if entry.match_sum else None)
@@ -806,7 +834,6 @@ def _draw_hero_usage_row(
 ) -> None:
     hero_info = _find_hero(config, row.hero_guid)
     hero_name = str(hero_info.get("name") or row.payload.get("heroName") or row.hero_guid)
-    hero_icon_url = str(hero_info.get("icon") or row.payload.get("heroIconUrl") or "")
     _hero_region(draw, x, y, width, height, hero_name, row)
     color = _readable_hero_color(_resolve_row_hero_color(config, row, hero_name))
     center_y = y + height // 2
@@ -820,10 +847,10 @@ def _draw_hero_usage_row(
         draw.rounded_rectangle((x, y, bar_right, y + height), radius=RADIUS_TILE, fill=with_alpha(color, C.USAGE_FILL_ALPHA))
         draw.rounded_rectangle((x, y + height - 3, bar_right, y + height), radius=1.5, fill=color)
 
-    icon = _load_remote_asset_image(hero_icon_url, category="heroes")
+    icon = _hero_portrait(hero_info, row.payload)
     icon_size = min(38, height - 2)
     if icon is not None:
-        canvas.paste(_cover_fit(icon, (icon_size, icon_size)), (x + 4, center_y - icon_size // 2), _rounded_mask(icon_size, 8))
+        canvas.paste(portrait_backdrop(_cover_fit(icon, (icon_size, icon_size))), (x + 4, center_y - icon_size // 2), _rounded_mask(icon_size, 8))
         draw_subrole_badge(canvas, hero_info, x + 26, center_y + 1, 18)
 
     hero_level = max(0, _safe_int(row.hero_level))
@@ -991,19 +1018,22 @@ def _draw_recent_match_row(canvas: Any, draw: Any, config: Dict[str, Any], item:
     map_font = _ui_font(23)
     draw.text((x + 42, center_y), _truncate_text_to_width(draw, map_name, 196, map_font), font=map_font, fill=C.INK, anchor="lm")
 
-    icon = _load_remote_asset_image(str(hero_info.get("icon") or ""), category="heroes")
+    icon = _hero_portrait(hero_info, item)
     portrait = min(30, height - 2)
     if icon is not None:
         _paste_circle(canvas, draw, icon, x + 246, center_y - portrait // 2, portrait, _readable_hero_color(_hero_ring_color(config, hero_name)), 2)
 
     mode_label = _recent_match_mode_label(item, match_type)
-    _region(draw, x, y, width, height, map_name, 英雄=hero_name, 模式=mode_label,
-            结果={"1": "胜利", "0": "平局", "-1": "失败"}.get(str(item.get("matchRet"))),
-            比分=f"{item.get('teamScore', '—')} : {item.get('opponentScore', '—')}",
-            开始时间=begin_ts or None, 对局编号=item.get("matchId"))
-    draw.text((x + 288, center_y), mode_label, font=_display_font(25, oblique=False), fill=mode_color, anchor="lm")
     rank_info = item.get("rankInfo")
     has_rank_label = match_type == "COMPETITIVE" or mode_label == "COMP 6V6"
+    match_rank = None
+    if has_rank_label and isinstance(rank_info, dict):
+        match_rank = _preview_rank(get_rank_score(rank_info), get_rank_name(rank_info), get_rank_sub_tier(rank_info))
+    _region(draw, x, y, width, height, map_name, 英雄=hero_name, 模式=mode_label, 段位=match_rank,
+            结果={"1": "胜利", "0": "平局", "-1": "失败"}.get(str(item.get("matchRet"))),
+            比分=f"{item.get('teamScore', '—')} : {item.get('opponentScore', '—')}",
+            开始时间=begin_ts or None, 对局编号=str(item.get("matchId") or ""))
+    draw.text((x + 288, center_y), mode_label, font=_display_font(25, oblique=False), fill=mode_color, anchor="lm")
     if has_rank_label and isinstance(rank_info, dict) and _safe_int(get_rank_score(rank_info)) > 0:
         badge = _build_rank_icon(
             _safe_int(get_rank_score(rank_info)),
@@ -1190,6 +1220,16 @@ def _normalize_role_type(role_type: Any) -> str:
     if normalized == "support":
         return "healer"
     return normalized
+
+
+def _hero_portrait(hero_info, payload):
+    for url in (hero_info.get("icon"), payload.get("heroIconUrl"),
+                hero_info.get("smallIconUrl"), hero_info.get("ddHeroIcon")):
+        if url:
+            image = _load_remote_asset_image(url, category="heroes")
+            if image is not None:
+                return image
+    return None
 
 
 def _load_remote_asset_image(url: Any, category: str = "misc") -> Any | None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from ..subroles import draw_subrole_badge
 
+from ..hero_portrait import portrait_backdrop
 from ..dashen_promo import append_dashen_promo
 from ..dashen_quick_strength.render import QUICK_STRENGTH_THEME, COMPETITIVE_STRENGTH_THEME
 
@@ -511,6 +512,7 @@ def _load_hero_icon(payload: Dict[str, Any], *, size: int) -> Any:
         return None
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size, size), fill=255)
+    icon = portrait_backdrop(icon)
     icon.putalpha(mask)
     return icon
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..preview_progress import report
+
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -44,6 +46,7 @@ class DashenProfileModule:
         render_mode: str = "auto",
         regions: Optional[list] = None,
     ) -> DashenProfileOutput:
+        report("正在查找战网 ID" if not query.customer_token else "正在读取玩家信息", 1)
         query, resolved_bnet = await self._resolve_query(query)
         bundle = await self.requests.get_profile_bundle(query)
 
@@ -61,14 +64,17 @@ class DashenProfileModule:
 
         image = None
         if render:
+            report("正在获取头像", 4)
             avatar_bytes = await self._try_fetch_avatar_bytes(profile_card)
             try:
+                report("正在获取近期对局、职责数据和英雄榜", 5)
                 context = await self.engine.build_render_context(
                     bundle,
                     resolved_name=(resolved_bnet.full_id if resolved_bnet else query.bnet_id),
                     avatar_bytes=avatar_bytes,
                     render_mode=render_mode,
                 )
+                report("正在绘制玩家资料", 7)
                 image = render_profile_summary(context) if regions is None else render_profile_summary(context, regions=regions)
             except RuntimeError as exc:
                 raise ModuleError(

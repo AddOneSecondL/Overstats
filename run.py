@@ -33,13 +33,22 @@ def ensure_local_account():
 
 def main() -> None:
     # The API client snapshots credentials when src is first imported.
-    ensure_local_account()
+    web = "--web" in sys.argv[1:]
+    if not web:
+        ensure_local_account()
+    elif not loader._configured_accounts():
+        # The shared client requires a nonempty configuration at import time.
+        # Use the stock placeholder, never a credential from the web store.
+        loader.set_external_accounts([{"role_id": 123456789, "token": "replace-with-your-token"}])
     if __package__:
         from .src import create_server
     else:
         from src import create_server
     config = loader.get_api_config()
-    server = create_server(config)
+    if web:
+        from dataclasses import replace
+        config = replace(config, host="127.0.0.1", enable_database_write=False)
+    server = create_server(config, web=web)
     logging.getLogger("overstats").info(
         f"Serving on http://{config.host}:{config.port} "
         f"(default_stream={config.use_stream_response})"

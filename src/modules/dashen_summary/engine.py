@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..preview_progress import report
+
 import asyncio
 import datetime
 import importlib
@@ -189,7 +191,7 @@ async def _ensure_target_icon_url(resolved_target: Dict[str, Any]) -> Dict[str, 
         return resolved_target
 
     try:
-        payload = await dashen_api_client.query_card(customer_token)
+        payload = await _load_runtime().dashen.request_client().query_card(customer_token)
     except Exception:
         return resolved_target
 
@@ -368,53 +370,64 @@ async def _get_summary_match_lists_with_fight(
 
 
 async def _fetch_weather_season_matches(
-    runtime: SummaryRuntime, customer_token: str, *, logical_season: int | None = None,
+    runtime: SummaryRuntime, customer_token: str, *, logical_season: int | None = None, previous=None,
 ) -> List[Dict[str, Any]]:
     """Fetch only the selected current season, without a date cutoff or prior-season fallback."""
     if logical_season is None:
         logical_season = int(runtime.dashen.season)
-    request_season = None if logical_season == runtime.dashen.get_live_dashen_season() else logical_season
+    live_season = int(runtime.dashen.get_live_dashen_season())
+    season_candidates = (None, logical_season) if logical_season == live_season else (logical_season,)
 
     async def fetch_mode(mode: str, fight: bool) -> List[Dict[str, Any]]:
-        rows, seen = [], set()
-        page = 1
         batch_size = FIGHT_PAGE_BATCH if fight else runtime.dashen.SUMMARY_NORMAL_PAGE_BATCH
-        while True:
-            method = dashen_api_client.fight_query_match_list if fight else dashen_api_client.query_match_list
-            payloads = await asyncio.gather(*(
-                runtime.dashen._run_summary_request(method(
-                    customer_token, game_mode=mode, page=page + offset, season=request_season,
-                )) for offset in range(batch_size)
-            ))
-            batch_has_data = False
-            added = 0
-            for payload in payloads:
-                if not isinstance(payload, dict) or payload.get("code") != 0:
-                    raise ValueError("Season match page failed")
-                entries = _extract_match_entries(payload, "matchList", "recentMatchList")
-                batch_has_data |= bool(entries)
-                for match in entries:
-                    item = dict(match)
-                    key = str(item.get("matchId") or "")
-                    if not key:
-                        raise ValueError("Season match page has no match identity")
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    item["_dashenSeason"] = logical_season
-                    item["_seasonSummaryMode"] = mode
-                    if fight:
-                        item["gameMode"] = mode
-                        item["_summaryFightOnly"] = True
-                    else:
-                        item.setdefault("gameMode", mode)
-                    rows.append(item)
-                    added += 1
-            if not batch_has_data:
+        client = runtime.dashen.request_client() if hasattr(runtime.dashen, "request_client") else dashen_api_client
+        method = client.fight_query_match_list if fight else client.query_match_list
+        prior = [m for m in previous or () if m.get("_seasonSummaryMode") == mode]
+        newest = str(prior[0]["matchId"]) if prior else None
+        for request_season in season_candidates:
+            rows, seen = [], set()
+            page = 1
+            while True:
+                payloads = await asyncio.gather(*(
+                    runtime.dashen._run_summary_request(method(
+                        customer_token, game_mode=mode, page=page + offset, season=request_season,
+                    )) for offset in range(1 if newest and page == 1 else batch_size)
+                ))
+                batch_has_data = False
+                added = 0
+                for payload in payloads:
+                    if not isinstance(payload, dict) or payload.get("code") != 0:
+                        raise ValueError("Season match page failed")
+                    entries = _extract_match_entries(payload, "matchList", "recentMatchList")
+                    batch_has_data |= bool(entries)
+                    for match in entries:
+                        item = dict(match)
+                        key = str(item.get("matchId") or "")
+                        if not key:
+                            raise ValueError("Season match page has no match identity")
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        item["_dashenSeason"] = logical_season
+                        item["_seasonSummaryMode"] = mode
+                        if fight:
+                            item["gameMode"] = mode
+                            item["_summaryFightOnly"] = True
+                        else:
+                            item.setdefault("gameMode", mode)
+                        rows.append(item)
+                        added += 1
+                if newest in seen:
+                    rows.extend(m for m in prior if str(m["matchId"]) not in seen)
+                    return rows
+                if not batch_has_data:
+                    break
+                if not added:
+                    raise ValueError("Season match pagination did not advance")
+                page += len(payloads)
+            if rows:
                 return rows
-            if not added:
-                raise ValueError("Season match pagination did not advance")
-            page += batch_size
+        return []
 
     lists = await asyncio.gather(fetch_mode("leisure", False), fetch_mode("sport", False),
                                  *(fetch_mode(mode, True) for mode in ("QuickFight", "LeisureFight", "SportFight")))
@@ -513,11 +526,14 @@ async def _build_image_base64(
     customer_token = resolved_target["customer_token"]
     timer.mark("REQUEST_READY", f"title={title_text}; match_count={len(matches)}; all_match_count={len(all_matches or [])}")
     detail_pairs = await runtime.summary._fetch_details(customer_token, matches)
+    report("正在评选本场表现和突破", 6)
     match_awards = await runtime.summary._build_match_awards(customer_token, matches, detail_pairs, resolved_target, all_matches)
     timer.mark("DETAIL_AND_AWARDS_DONE", f"detail_count={len(detail_pairs)}")
+    report("正在汇总英雄、地图和组队数据", 6)
     stats = runtime.summary._build_stats(matches, detail_pairs, resolved_target)
     timer.mark("STATS_DONE")
 
+    report("正在准备总结素材", 7)
     image = await runtime.summary._render_period_image(
         stats,
         resolved_target,
@@ -530,6 +546,7 @@ async def _build_image_base64(
         theme=theme,
     )
     timer.mark("RENDER_DONE")
+    report("正在编码总结图片", 8)
     image_b64 = runtime.summary._summary_png_b64(image)
     timer.mark("ENCODE_DONE", f"payload_kb={runtime.summary._base64_payload_kb(image_b64)}")
     return image_b64
@@ -538,7 +555,11 @@ async def _build_image_base64(
 async def render_summary_payload(query: Any) -> Dict[str, Any]:
     runtime = _load_runtime()
     scope = str(getattr(query, "scope", "today") or "today").strip().lower()
-    title_text = title_for_scope(scope)
+    period = getattr(query, "preview_period", None)
+    if period and scope == "date":
+        title_text = "当日总结" if period[0] == period[1] else "区间总结"
+    else:
+        title_text = title_for_scope(scope)
     timer = StageTimer()
     timer.mark("REQUEST_START")
     if SUMMARY_SEMAPHORE.locked():
@@ -552,6 +573,7 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
 
     async with SUMMARY_SEMAPHORE:
         resolved = _resolved_target_from_query(query)
+        report("正在获取玩家名片", 2)
         resolved = await _ensure_target_icon_url(resolved)
         customer_token = resolved["customer_token"]
         if not customer_token:
@@ -562,35 +584,45 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
             )
         timer.mark("TARGET_RESOLVED", f"full_id={resolved.get('full_id')}")
 
-        reference_time = None
-        if scope == "yesterday":
-            reference_time = _yesterday_period([])[1]
-        include_previous = _should_include_previous_season(runtime, title_text, reference_time=reference_time)
-        all_raw_matches = await _get_summary_match_lists_with_fight(
-            runtime,
-            customer_token,
-            include_previous_season=include_previous,
-            min_begin_ts=_summary_recent_fetch_min_ts(),
-        )
-        all_raw_matches.sort(key=lambda item: item.get("beginTs") or 0, reverse=True)
-        timer.mark("MATCH_LIST_FETCHED", f"raw_count={len(all_raw_matches)}")
-        if not all_raw_matches:
-            raise ModuleError(
-                error="summary_empty",
-                message="近期没有找到对局记录。",
-                status_code=404,
-                details={"scope": scope},
-            )
-
-        if scope == "today":
-            period_matches = _today_period(all_raw_matches)
-            empty_message = "你在过去的 24 小时内没有对局记录。"
-        elif scope == "yesterday":
-            period_matches, reference_time = _yesterday_period(all_raw_matches)
-            empty_message = "你在昨日没有对局记录。"
+        if period:
+            from .preview_period import calendar_matches
+            period_matches, weather_matches = await calendar_matches(runtime, customer_token, period)
+            label = period[0] if period[0] == period[1] else " 至 ".join(period)
+            if scope == "date":
+                resolved["preview_range"] = label
+            empty_message = f"{label} 没有对局记录。"
         else:
-            period_matches = _week_period(all_raw_matches)
-            empty_message = "你在过去 7 天内没有对局记录。"
+            reference_time = None
+            if scope == "yesterday":
+                reference_time = _yesterday_period([])[1]
+            include_previous = _should_include_previous_season(runtime, title_text, reference_time=reference_time)
+            report("正在获取近期对局列表", 3)
+            all_raw_matches = await _get_summary_match_lists_with_fight(
+                runtime,
+                customer_token,
+                include_previous_season=include_previous,
+                min_begin_ts=_summary_recent_fetch_min_ts(),
+            )
+            all_raw_matches.sort(key=lambda item: item.get("beginTs") or 0, reverse=True)
+            timer.mark("MATCH_LIST_FETCHED", f"raw_count={len(all_raw_matches)}")
+            if not all_raw_matches:
+                raise ModuleError(
+                    error="summary_empty",
+                    message="近期没有找到对局记录。",
+                    status_code=404,
+                    details={"scope": scope},
+                )
+
+            if scope == "today":
+                report("正在筛选今日对局", 3)
+                period_matches = _today_period(all_raw_matches)
+                empty_message = "你在过去的 24 小时内没有对局记录。"
+            elif scope == "yesterday":
+                period_matches, reference_time = _yesterday_period(all_raw_matches)
+                empty_message = "你在昨日没有对局记录。"
+            else:
+                period_matches = _week_period(all_raw_matches)
+                empty_message = "你在过去 7 天内没有对局记录。"
 
         timer.mark("PERIOD_FILTER_DONE", f"period_count={len(period_matches)}")
         if not period_matches:
@@ -601,8 +633,10 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
                 details={"scope": scope},
             )
 
-        weather_matches = await _get_weather_matches(runtime, customer_token, include_previous, all_raw_matches)
-        timer.mark("WEATHER_MATCH_LIST_FETCHED", f"weather_count={len(weather_matches)}; fallback_count={len(all_raw_matches)}")
+        if not period:
+            report("正在读取赛季战绩", 4)
+            weather_matches = await _get_weather_matches(runtime, customer_token, include_previous, all_raw_matches)
+            timer.mark("WEATHER_MATCH_LIST_FETCHED", f"weather_count={len(weather_matches)}; fallback_count={len(all_raw_matches)}")
         image_b64 = await _build_image_base64(
             runtime, resolved, period_matches, title_text, weather_matches, timer,
             theme=getattr(query, "theme", "auto"),

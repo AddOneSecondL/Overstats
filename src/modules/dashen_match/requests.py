@@ -316,6 +316,10 @@ def resolve_match_filters(filters):
 
 def _matches_filters(match: Dict[str, Any], filters: Dict[str, Any]) -> bool:
     for key, expected in (filters or {}).items():
+        if key == "_result":
+            if str(match.get("matchRet")) not in {"胜利": ("1",), "失败": ("-1", "2"), "平局": ("0",)}.get(expected, ()):
+                return False
+            continue
         if key == "_role":
             role, hero_ids = expected
             reported = next(
@@ -373,7 +377,7 @@ class DashenMatchRequests:
         filters = resolve_match_filters(query.filters)
         sort_key = filters.pop("_sort", "")
         game_modes = filters.pop("_game_modes", ())
-        if sort_key or game_modes or any(key in filters for key in ("_map_ids", "_hero_ids", "_map_mode_ids", "_role", "gameMode")):
+        if sort_key or game_modes or "_result" in filters or any(key in filters for key in ("_map_ids", "_hero_ids", "_map_mode_ids", "_role", "gameMode")):
             allowed = get_recent_dashen_seasons(include_previous=query.include_previous_season)
             seasons = [season for season in allowed if not query.seasons or season in query.seasons]
             return await self._search_matches(query, seasons, max(1, min(20, int(query.target_count))), filters, game_modes, sort_key)

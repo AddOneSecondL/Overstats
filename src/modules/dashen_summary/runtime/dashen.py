@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 import asyncio
 import datetime as dt
 import os
@@ -25,6 +26,14 @@ except ModuleNotFoundError:
     )
 
 from .db import IDPoolDB
+
+# Task-local overrides propagate to the concurrent match and detail requests.
+preview_client = ContextVar("summary_client", default=None)
+preview_regions = ContextVar("summary_regions", default=None)
+
+
+def request_client():
+    return preview_client.get() or dashen_api_client
 
 
 DASHEN_SEASON_ROLLOVER_AT = get_dashen_season_rollover_at()
@@ -247,11 +256,11 @@ def iter_dashen_season_request_values(season_c: Optional[int] = None) -> Iterabl
 
 
 async def ds_get_single_match(token: str, match_id: str, mode: int = 0) -> Dict[str, Any]:
-    return await _run_summary_request(dashen_api_client.query_match_info(token, str(match_id)))
+    return await _run_summary_request(request_client().query_match_info(token, str(match_id)))
 
 
 async def ds_get_single_fight_match(token: str, match_id: str) -> Dict[str, Any]:
-    return await _run_summary_request(dashen_api_client.fight_query_match_info(token, str(match_id)))
+    return await _run_summary_request(request_client().fight_query_match_info(token, str(match_id)))
 
 
 async def get_fight_match_list(
@@ -263,7 +272,7 @@ async def get_fight_match_list(
     for request_season in iter_dashen_season_request_values(season_c):
         try:
             payload = await _run_summary_request(
-                dashen_api_client.fight_query_match_list(
+                request_client().fight_query_match_list(
                     token,
                     game_mode=game_mode,
                     page=int(page),
@@ -301,7 +310,7 @@ async def _get_history_matchK(
             while True:
                 tasks = [
                     _run_summary_request(
-                        dashen_api_client.query_match_list(
+                        request_client().query_match_list(
                             token,
                             game_mode,
                             page=page + offset,
@@ -415,7 +424,7 @@ async def get_history_leis_match(
 
 
 async def get_icon(url: str) -> bytes:
-    return await dashen_api_client.get_icon(url)
+    return await request_client().get_icon(url)
 
 
 async def ranking_dist2(st: int = 0) -> Optional[tuple[int, List[int]]]:
@@ -457,7 +466,7 @@ def _coerce_rank_score(value: Any) -> Optional[float]:
 
 async def match_rating_recent(match_id: str, token: str, config: Dict[str, Any]) -> tuple[Any, ...]:
     try:
-        payload = await dashen_api_client.query_match_info(token, str(match_id))
+        payload = await request_client().query_match_info(token, str(match_id))
     except Exception:
         return (-1, 0, 0, 0, 0, 0, 0, 0, [], [], 0, 0, 0, 0)
 

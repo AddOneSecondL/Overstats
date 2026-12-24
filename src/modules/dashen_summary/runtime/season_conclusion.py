@@ -30,8 +30,11 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from ....constants.backgrounds import build_random_map_background
 from ....constants.ranks import is_unranked_placeholder, display_rank_label, get_rank_score, normalize_raw_rank_bucket, raw_rank_score_to_strength, get_rank_name, get_rank_sub_tier, rank_name_cn, rank_info_to_icon_level, strength_score_to_rank
 
+from ...preview_progress import report
+from ... import preview_history
 from .dashen import (
-    dashen_api_client,
+    preview_regions,
+    request_client,
     ds_get_single_fight_match,
     ds_get_single_match,
     get_icon,
@@ -64,6 +67,7 @@ from .summary_style import (
     vertical_scrim,
     with_alpha,
 )
+from ...hero_portrait import portrait_backdrop
 from .summary_typography import SmoothDraw, smooth_mask
 from .db import IDPoolDB
 from .ow_config import load_ow_config
@@ -173,7 +177,7 @@ async def _ensure_resolved_target_risk_status(resolved_target):
     if not customer_token:
         return resolved_target
     try:
-        payload = await dashen_api_client.query_card(customer_token)
+        payload = await request_client().query_card(customer_token)
     except Exception:
         return resolved_target
 
@@ -738,7 +742,7 @@ async def _limited_call(awaitable_factory):
 async def _fetch_normal_match_page(customer_token, game_mode, page):
     try:
         payload = await _limited_call(
-            lambda: dashen_api_client.query_match_list(
+            lambda: request_client().query_match_list(
                 customer_token,
                 game_mode,
                 page=page,
@@ -850,12 +854,23 @@ async def _fetch_season_match_lists(customer_token):
     return deduped
 
 
-async def _fetch_details(customer_token, matches):
+async def _fetch_details(customer_token, matches, *, history=False):
+    if not matches:
+        return []
+    label = "历史对局" if history else "对局详情"
+    step = 6 if history else 5
+
     async def fetch_one(match):
         match_id = match.get("matchId")
         if not match_id:
             return match, None
         is_fight_match = _is_fight(match)
+        if preview_history.namespace.get() is not None:
+            method = ds_get_single_fight_match if is_fight_match else ds_get_single_match
+            payload = await preview_history.detail(
+                customer_token, match_id, is_fight_match,
+                lambda: _limited_call(lambda: method(customer_token, match_id)))
+            return match, (payload.get("data") or {}) if payload and payload.get("code") == 0 else None
         now_ts = time.time()
         cache_key = (str(customer_token), str(match_id), "fight" if is_fight_match else "normal")
         cached = _SUMMARY_DETAIL_CACHE.get(cache_key)
@@ -881,7 +896,17 @@ async def _fetch_details(customer_token, matches):
             return match, data
         return match, None
 
-    return await asyncio.gather(*(fetch_one(match) for match in matches))
+    completed = 0
+
+    async def fetch_counted(match):
+        nonlocal completed
+        pair = await fetch_one(match)
+        completed += 1
+        report(f"正在读取{label}（{completed}/{len(matches)}）", step)
+        return pair
+
+    report(f"正在读取{label}（0/{len(matches)}）", step)
+    return await asyncio.gather(*(fetch_counted(match) for match in matches))
 
 
 def _find_me(detail, resolved_target):
@@ -1287,6 +1312,8 @@ def _build_stats(matches, detail_pairs, resolved_target):
 
         party_size = _party_size(me)
         stats["party"][party_size] += 1
+        if preview_regions.get() is not None:
+            stats.setdefault("preview_parties", {}).setdefault(party_size, []).append(match)
         if ret == 1:
             stats["party_wins"][party_size] += 1
 
@@ -1316,6 +1343,8 @@ def _build_stats(matches, detail_pairs, resolved_target):
             name = _player_name(player, name_map)
             contact = stats["friends" if str(player.get("bnetId")) in friends else "stranger_details"][name]
             player_id = str(player.get("bnetId") or "")
+            if preview_regions.get() is not None:
+                contact.setdefault("preview_matches", []).append(match)
             if contact.get("bnet_id") and contact["bnet_id"] != player_id:
                 contact["ambiguous_id"] = True
             if player_id and my_id:
@@ -1352,6 +1381,7 @@ def _build_stats(matches, detail_pairs, resolved_target):
                 parsed_teammate_risk = parse_risk_status({"riskStatus": player.get("riskStatus")})
                 teammate_risk_status = parsed_teammate_risk.to_dict() if parsed_teammate_risk else None
             teammate_entry = {
+                "match_id": match.get("matchId"),
                 "kda": teammate_kda,
                 "name": name,
                 "heroGuid": teammate_hero_guid,
@@ -1984,7 +2014,7 @@ def _endorser_ids(player):
     return {str(value).strip() for value in endorsers if value is not None and str(value).strip()}
 
 
-def _overall_metrics(stats, matches, detail_pairs, target):
+def _overall_metrics(stats, matches, detail_pairs, target, *, per_match=None):
     definitions = [
         ("击杀", "kill"), ("助攻", "assist"), ("死亡", "death"), ("伤害", "heroDamage"),
         ("治疗", "cure"), ("阻挡", "resistDamage"), ("受到治疗", "healingTaken"), ("受到伤害", "damageTaken"),
@@ -2018,6 +2048,9 @@ def _overall_metrics(stats, matches, detail_pairs, target):
         if root.get("gameTimeSec") is not None:
             merged["gameTimeSec"]=root["gameTimeSec"]
         samples.append(merged)
+        if per_match is not None and match.get("matchId"):
+            # The preview uses the same merged values and missing-data rules as the card.
+            per_match[key] = {label: _baseline_number(merged.get(field)) for label, field in definitions}
     rows=[]
     for label,key in definitions:
         values=[n for sample in samples if (n:=_baseline_number(sample.get(key))) is not None]
@@ -2746,6 +2779,56 @@ def _role_cn(hero_guid):
     }.get(_role_label(hero_guid), "未知")
 
 
+def _preview_region(box, title, fields, *, matches=(), map_guid=None, match_id=None, per_match=None):
+    regions = preview_regions.get()
+    if regions is not None:
+        x, y, right, bottom = box
+        region = {"box": [x, y, right-x, bottom-y], "title": title, "fields": fields}
+        # Never expose upstream match objects, account tokens or player IDs.
+        rows = {str(m["matchId"]): m for m in matches if m and m.get("matchId")}
+        if match_id:
+            fields["对局编号"] = str(match_id)
+        elif len(rows) == 1 and not map_guid and per_match is None:
+            fields["对局编号"] = next(iter(rows))
+        elif rows:
+            region["matches"] = [
+                {"id": mid, "time": _int(m.get("beginTs")), "map": _map_name(m.get("mapGuid")),
+                 "hero": _hero_name(m.get("heroGuid")), "mode": mode_label(m),
+                 "result": _result_color(_int(m.get("matchRet")))[0]}
+                for mid, m in sorted(rows.items(), key=lambda pair: _num(pair[1].get("beginTs")), reverse=True)
+            ]
+        if per_match is not None:
+            for row in region.get("matches", []):
+                row["stats"] = per_match.get(row["id"], {})
+        if map_guid:
+            region["mapId"] = str(map_guid)
+        regions.append(region)
+        return region
+
+
+def _preview_days(matches):
+    days = defaultdict(list)
+    if preview_regions.get() is not None:
+        for match in matches or []:
+            ts = _num(match.get("beginTs"))
+            if ts > 0:
+                days[datetime.datetime.fromtimestamp(ts / 1000).date()].append(match)
+    return days
+
+
+def _preview_record(box, title, matches, *, map_guid=None, per_match=None):
+    if preview_regions.get() is None or not matches:
+        return
+    wins = sum(_int(m.get("matchRet")) == 1 for m in matches)
+    draws = sum(_int(m.get("matchRet")) == 0 for m in matches)
+    modes = Counter(mode_label(m) for m in matches)
+    return _preview_region(box, title, {
+        "战绩": f"{wins}胜 {len(matches)-wins-draws}负 {draws}平",
+        "胜率": _fmt_pct(wins, len(matches)),
+        **{label: f"{count} 场" for label, count in modes.items()},
+    }, matches=matches, map_guid=map_guid, per_match=per_match)
+
+
 def _counter_wins_by_guid(matches, guid_key):
     data = defaultdict(lambda: {"total": 0, "wins": 0})
     for match in matches:
@@ -2862,6 +2945,7 @@ def _build_data_king(detail_pairs, resolved_target):
             score = raw_value / max(divisor, 1)
             candidate = {
                 "score": score,
+                "match_id": match.get("matchId"),
                 "title": title,
                 "label": label,
                 "value": raw_value,
@@ -2952,7 +3036,7 @@ def _build_period_stat_highlights(detail_pairs, resolved_target):
             user_time_sec = _num(hero.get("userTimeSec")) or _get_stat_value(stat_map, GAME_TIME_GUID, 0)
             if user_time_sec < 100:
                 continue
-            hero_instances.append((canonical_guid, lookup_keys, rank_bucket, stat_map, user_time_sec, match_map_guid))
+            hero_instances.append((canonical_guid, lookup_keys, rank_bucket, stat_map, user_time_sec, match_map_guid, match.get("matchId")))
             hero_lookup_keys[canonical_guid].update(lookup_keys)
             for guid in stat_map.keys():
                 guid = str(guid)
@@ -2965,7 +3049,7 @@ def _build_period_stat_highlights(detail_pairs, resolved_target):
 
     avg_reference_cache = {}
     rank_buckets_by_hero = defaultdict(set)
-    for canonical_guid, _, rank_bucket, _, _, _ in hero_instances:
+    for canonical_guid, _, rank_bucket, _, _, _, _ in hero_instances:
         if rank_bucket is not None:
             rank_buckets_by_hero[canonical_guid].add(rank_bucket)
 
@@ -2999,7 +3083,7 @@ def _build_period_stat_highlights(detail_pairs, resolved_target):
                 avg_reference_cache[(str(lookup_key), str(stat_guid), rank_key)] = stat
 
     candidates = []
-    for canonical_guid, lookup_keys, rank_bucket, stat_map, user_time_sec, match_map_guid in hero_instances:
+    for canonical_guid, lookup_keys, rank_bucket, stat_map, user_time_sec, match_map_guid, match_id in hero_instances:
         for guid, raw_value in stat_map.items():
             guid = str(guid)
             stat_name = str(ATTR_TEXT_BY_GUID.get(guid) or guid)
@@ -3041,6 +3125,7 @@ def _build_period_stat_highlights(detail_pairs, resolved_target):
                 "value_display": _format_hero_avg_value(current_value, stat_name),
                 "raw_value_display": _format_hero_avg_value(raw_value, stat_name),
                 "map_guid": match_map_guid,
+                "match_id": match_id,
                 "band": band,
                 "color": C.BAND_COLORS.get(band, C.INK),
                 "avg_ratio": avg_ratio,
@@ -3358,6 +3443,7 @@ def _draw_period_weather_calendar(draw, matches, x, y, w, h):
     for idx, label in enumerate(weekdays):
         draw.text((grid_x + idx * (cell_w + gap) + cell_w / 2, y + 32), label, font=_load_font(12), fill=C.FAINT, anchor="ma")
 
+    by_day = _preview_days(matches)
     for day_idx in range(total_weeks * 7):
         day = start_day + datetime.timedelta(days=day_idx)
         col = day_idx % 7
@@ -3365,6 +3451,10 @@ def _draw_period_weather_calendar(draw, matches, x, y, w, h):
         cx = grid_x + col * (cell_w + gap)
         cy = grid_y + row * (cell_h + gap)
         day_stats = daily_stats.get(day)
+        if day_stats and preview_regions.get() is not None:
+            total, wins = day_stats["total"], day_stats["wins"]
+            _preview_region((cx, cy, cx + cell_w, cy + cell_h), day.isoformat(),
+                            {"场次": total, "胜场": wins, "胜率": _fmt_pct(wins, total)}, matches=by_day[day])
         fill, text_fill, weather_label = _weather_win_color(day_stats)
         draw.rounded_rectangle((cx, cy, cx + cell_w, cy + cell_h), radius=8, fill=fill)
         if day == end_day:
@@ -3516,7 +3606,7 @@ async def _fetch_award_season_counts(customer_token, requests):
         try:
             request_season = None if season_id == live_season else season_id
             payload = await asyncio.wait_for(_limited_call(
-                lambda: dashen_api_client.query_count_info(customer_token, mode, season=request_season)
+                lambda: request_client().query_count_info(customer_token, mode, season=request_season)
             ), timeout=12)
             parsed = parse_count_info(payload)
             # Normalize the same hero aliases used by detail and list endpoints.
@@ -3607,7 +3697,7 @@ async def _build_match_awards(customer_token, matches, detail_pairs, target, all
         if len(history_matches) >= 30:
             break
     pairs, counts = await asyncio.gather(
-        _fetch_details(customer_token, history_matches),
+        _fetch_details(customer_token, history_matches, history=True),
         _fetch_award_season_counts(customer_token, count_requests),
         return_exceptions=True,
     )
@@ -3692,7 +3782,7 @@ def draw_map_mode_icon(canvas, value, x, y, size=22):
 
 
 def _paste_hero_icon(canvas, draw, icon, x, y, size):
-    canvas.paste(icon, (x, y), _rounded_mask((size, size), size // 2))
+    canvas.paste(portrait_backdrop(icon), (x, y), _rounded_mask((size, size), size // 2))
     if C.PORTRAIT_EDGE:
         draw.ellipse((x - 1, y - 1, x + size, y + size), outline=C.PORTRAIT_EDGE, width=1)
 
@@ -3702,7 +3792,7 @@ async def _paste_summary_hero(canvas, draw, hero, box):
     image = await _load_summary_image(_hero_icon_url(hero))
     if image:
         image = _cover_fit(image,(w,h))
-        canvas.paste(image,(x,y),_rounded_mask((w,h),8))
+        canvas.paste(portrait_backdrop(image),(x,y),_rounded_mask((w,h),8))
         if C.PORTRAIT_EDGE:
             draw.rounded_rectangle((x-1,y-1,x+w,y+h),radius=9,outline=C.PORTRAIT_EDGE,width=1)
     else:
@@ -3810,6 +3900,10 @@ async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
         draw.text((x+40,y+110),"需至少 3 分钟及包含死亡的三项有效指标",font=_load_font(16),fill=C.MUTED)
         return
     hero = entry["hero_guid"]
+    if preview_regions.get() is not None:
+        _preview_region(box, title, {"英雄": _hero_name(hero), "地图": _map_name(entry["map_guid"]),
+                                    "时长": _fmt_time(entry.get("seconds")),
+                                    "模式": mode_label(entry.get("match") or {})}, matches=[entry.get("match")])
     banner = (x+16,y+58,right-16,y+226)
     if not await _paste_remote_cover(canvas,banner,_map_icon_url(entry["map_guid"]),radius=RADIUS_TILE,tint=None,scrim=C.AWARD_SCRIM):
         draw.rounded_rectangle((banner[0],banner[1],banner[2]-1,banner[3]-1),radius=RADIUS_TILE,fill=C.SURFACE_RAISED)
@@ -3923,7 +4017,7 @@ async def _draw_omnic_portrait(canvas, draw, bot_share, x, y, size):
         _draw_bot_glyph(draw, x + 5, y + 5, size - 10, C.BOT)
         return
     draw.ellipse((x - 2, y - 2, x + size + 1, y + size + 1), fill=tinted(C.BOT, .35), outline=C.BOT, width=2)
-    canvas.paste(_cover_fit(image, (size, size)), (x, y), _rounded_mask((size, size), size // 2))
+    canvas.paste(portrait_backdrop(_cover_fit(image, (size, size))), (x, y), _rounded_mask((size, size), size // 2))
 
 
 async def _draw_human_ratio(canvas, draw, entries, total, x, y, w):
@@ -4060,6 +4154,10 @@ def _draw_daily_results(draw, matches, x, y, w, h):
     net_bottom=net_top+net_h
     bars_top=net_bottom+16
     bars_bottom=y+h-22
+    if preview_regions.get() is not None:
+        by_day = _preview_days(matches)
+        for i, (day, _, _, _) in enumerate(rows):
+            _preview_record((left+i*step, net_top, left+(i+1)*step, bars_bottom), day.isoformat(), by_day[day])
     nets=[row[3] for row in rows]
     high,low=max(0,max(nets)),min(0,min(nets))
     span=max(1,high-low)
@@ -4192,6 +4290,14 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
         counts = record.get("kda", {})
         values = [counts.get(key) if counts.get(key) is not None else match.get(key)
                   for key in KDA_FIELDS]
+        if preview_regions.get() is not None:
+            fields = {"开始时间": _int(match.get("beginTs")) // 1000,
+                      "模式": mode_label(match), "英雄": _hero_name(hero)}
+            if any(v is not None for v in values):
+                fields["击杀 / 助攻 / 死亡"] = " / ".join(str(_int(v)) if v is not None else "–" for v in values)
+            if match.get("matchId"):
+                fields["对局编号"] = str(match["matchId"])
+            _preview_region(tile_box, f"{_map_name(match.get('mapGuid'))} · {result}", fields)
         if any(value is not None for value in values):
             kda = "/".join(str(_int(value)) if value is not None else "–" for value in values)
             kda_x = left + 14 + _text_size(draw, result, _load_font(15,bold=True))[0]
@@ -4252,6 +4358,8 @@ async def _draw_teammate_spotlight(draw, canvas, box, title, entries, color, is_
 
     for idx, entry in enumerate(entries[:3]):
         row_y = y1 + 42 + idx * 48
+        if preview_regions.get() is not None:
+            _preview_region((x1, row_y, x2, row_y + 42), entry["name"], {"地图": _map_name(entry.get("mapGuid"))}, match_id=entry.get("match_id"))
         hero_icon = await _load_summary_image(_hero_icon_url(entry.get("heroGuid")))
         if hero_icon:
             hero_icon = _cover_fit(hero_icon, (34, 34))
@@ -4344,6 +4452,8 @@ async def _draw_champion_strip(canvas, draw, squad, x, y, w, h):
 async def _draw_champion_match(canvas, draw, box, squad):
     x, y, right, bottom = box
     _card(draw, box, "冠军小队")
+    if preview_regions.get() is not None:
+        _preview_region(box, "冠军小队", {"地图": _map_name(squad["map_guid"])}, matches=[squad["match"]])
     _draw_champion_crown(draw, x + 147, y + 21, C.DRAW)
     banner = (x + 16, y + 58, right - 16, y + 196)
     if not await _paste_remote_cover(canvas, banner, _map_icon_url(squad["map_guid"]),
@@ -4399,6 +4509,9 @@ def _draw_party_summary(draw, stats, x, y, w):
         total = stats["party"][size]
         wins = stats["party_wins"][size]
         cell_x = x + idx * (cell_w + gap)
+        if total and preview_regions.get() is not None:
+            _preview_record((cell_x, y + 20, cell_x + cell_w, y + 56), party_names[size],
+                            stats.get("preview_parties", {}).get(size))
         draw.text((cell_x, y + 24), f"{party_names[size]} {total}场", font=_load_font(12), fill=C.TEXT if total else C.FAINT)
         _draw_bar(draw, cell_x, y + 46, cell_w, 6, total / max_party if total else 0, C.ACCENT)
         if total:
@@ -4427,6 +4540,10 @@ def _draw_teammate_fun_awards(draw, stats, x, y, w):
         x2 = x1 + cell_w
         y2 = y1 + cell_h
         draw.rounded_rectangle((x1, y1, x2, y2), radius=RADIUS_TILE, fill=C.SURFACE_SUNKEN, outline=C.STROKE, width=1)
+        if preview_regions.get() is not None:
+            contacts = stats["friends" if award["kind"] == "好友" else "stranger_details"]
+            _preview_region((x1, y1, x2, y2), award["title"], {"玩家": award["name"]},
+                            matches=contacts.get(award["name"], {}).get("preview_matches", ()))
         kind_w = _text_size(draw, award["kind"], _load_font(10, bold=True))[0]
         badge_x2 = x2 - 10
         badge_x1 = badge_x2 - kind_w - 12
@@ -4495,6 +4612,17 @@ async def _render_period_image(
     theme="auto",
 ):
     def _render_step(stage, extra=None):
+        next_step = {
+            "ASSET_PREFETCH_DONE": "正在绘制总结背景",
+            "HEADER_DONE": "正在绘制英雄排行",
+            "HERO_CARD_DONE": "正在绘制总体数据",
+            "SUMMARY_STATS_DONE": "正在绘制地图足迹",
+            "MAP_CARD_DONE": "正在绘制组队和对局表现",
+            "MATCH_AWARDS_DONE": "正在绘制高光数据",
+            "HIGHLIGHT_CARD_DONE": "正在绘制赛季统计和胜率晴雨表",
+        }.get(stage)
+        if next_step:
+            report(next_step, 7)
         if not render_stage_log:
             return
         try:
@@ -4543,6 +4671,11 @@ async def _render_period_image(
         champion_height = 36 + 46 * ceil(len(champion["lineup"]) / _champion_tag_columns(champion))
     period_scope_text = visual_title_text[:2]
     period_text = _period_range_text(matches)
+    if visual_title_text == "区间总结":
+        period_text = resolved_target.get("preview_range") or period_text
+    elif visual_title_text == "当日总结" and matches:
+        year = datetime.datetime.fromtimestamp(_num(matches[0].get("beginTs")) / 1000).year
+        period_text = f"{year}-{period_text}"
     kda = (stats["total_kill"] + stats["total_assist"]) / max(stats["total_death"], 1)
     hero_win_rows = _counter_wins_by_guid(matches, "heroGuid")
     map_win_rows = stats["maps"]
@@ -4806,6 +4939,8 @@ async def _render_period_image(
 
     header_box = (page_left, header_top, page_right, header_bottom)
     banner_map = map_rows[0][0] if map_rows else None
+    if banner_map and preview_regions.get() is not None:
+        _preview_record(header_box, _map_name(banner_map), [m for m in matches if str(m.get("mapGuid")) == str(banner_map)], map_guid=banner_map)
     if not await _paste_remote_cover(canvas, header_box, _map_icon_url(banner_map), radius=RADIUS_CARD, tint=None, scrim=C.BANNER_SCRIM):
         draw.rounded_rectangle((page_left, header_top, page_right - 1, header_bottom - 1), radius=RADIUS_CARD, fill=C.SURFACE)
     if theme == "christmas":
@@ -4891,10 +5026,19 @@ async def _render_period_image(
     _card(draw, (page_left, top_y1, page_left + column_w - 1, top_y1 + hero_card_h - 1), f"{visual_title_text[:2]}常用英雄排行")
     if not hero_top_rows:
         draw.text((left_inner, top_y1 + card_head + 8), "暂无英雄数据", font=_load_font(18), fill=C.FAINT)
+    hero_matches = defaultdict(list)
+    if preview_regions.get() is not None:
+        inferred = {key: (player or {}).get("heroGuid") for _, key, player in period_players}
+        for m in matches:
+            guid = m.get("heroGuid") or inferred.get(_award_key({"match": m}))
+            hero_matches[str(guid)].append(m if m.get("heroGuid") else dict(m, heroGuid=guid))
     hero_start_y = top_y1 + card_head
     max_hero = max([count for _, count in hero_top_rows] or [1])
     for idx, (hero_guid, count) in enumerate(hero_top_rows):
         row_y = hero_start_y + idx * hero_pitch
+        if preview_regions.get() is not None:
+            _preview_record((left_inner, row_y, left_end, row_y + hero_pitch - 4), _hero_name(hero_guid),
+                            hero_matches[str(hero_guid)])
         hero_icon = await _load_summary_image(_hero_icon_url(hero_guid))
         ring_color = _hero_ring_color(_role_label(hero_guid))
         season_place = season_hero_marks.get(_canonical_hero_guid(hero_guid))
@@ -4953,6 +5097,9 @@ async def _render_period_image(
             row = idx // 3
             cell_x = left_inner + col * (cell_w + cell_gap)
             cell_y = compact_y + row * 58
+            if preview_regions.get() is not None:
+                _preview_record((cell_x, cell_y, cell_x + cell_w, cell_y + 50),
+                                _hero_name(hero_guid), hero_matches[str(hero_guid)])
             draw.rounded_rectangle((cell_x, cell_y, cell_x + cell_w, cell_y + 50), radius=RADIUS_TILE, fill=C.SURFACE_SUNKEN)
             season_place = season_hero_marks.get(_canonical_hero_guid(hero_guid))
             if season_place:
@@ -4977,7 +5124,17 @@ async def _render_period_image(
     _render_step("HERO_CARD_DONE", extra=f"top={len(hero_top_rows)}; other={len(other_heroes)}")
 
     _card(draw, (right_x, top_y1, page_right - 1, top_y1 + overall_card_h - 1), "总体数据")
-    overall_rows = _overall_metrics(stats, matches, detail_pairs, resolved_target)
+    per_match = {} if preview_regions.get() is not None else None
+    overall_rows = _overall_metrics(stats, matches, detail_pairs, resolved_target, per_match=per_match)
+    if per_match:
+        region = _preview_record((right_x, top_y1, page_right, top_y1 + card_head + 3 * metric_pitch),
+                                 "总体数据", matches, per_match=per_match)
+        region["metrics"] = [
+            {"label": row["label"], "time": row["time"],
+             "box": [right_inner + (idx % 4) * (inner_w // 4), top_y1 + card_head + (idx // 4) * metric_pitch,
+                     inner_w // 4, metric_pitch]}
+            for idx, row in enumerate(overall_rows)
+        ]
     _draw_overall_metrics(draw, overall_rows, right_inner, top_y1 + card_head, inner_w // 4, metric_pitch)
     stats_highlight_y = top_y1 + card_head + 3 * metric_pitch + 8
     if stat_highlights:
@@ -4997,6 +5154,10 @@ async def _render_period_image(
             if legendary:
                 _draw_rainbow_glow(draw, cell_box, radius=RADIUS_TILE)
             cover_box = (cell_x, cell_y, cell_x + cell_w + 1, cell_y + cell_h + 1)
+            if preview_regions.get() is not None:
+                _preview_region(cell_box, item["value_text"], {"英雄": item["hero_name"],
+                                "地图": _map_name(item["map_guid"]), "单场": item["raw_value_display"]},
+                                match_id=item.get("match_id"))
             if not await _paste_remote_cover(canvas, cover_box, _map_icon_url(item.get("map_guid")), radius=RADIUS_TILE, tint=C.STAT_TINT, scrim=C.STAT_SCRIM):
                 draw.rounded_rectangle(cell_box, radius=RADIUS_TILE, fill=C.SURFACE_RAISED)
             if legendary:
@@ -5042,6 +5203,9 @@ async def _render_period_image(
         row_box = (cell_x, row_y, cell_x + map_cell_w, row_y + map_pitch - 8)
         if not await _paste_remote_cover(canvas, row_box, _map_icon_url(map_guid), radius=RADIUS_TILE, tint=None, scrim=C.MAP_SCRIM):
             draw.rounded_rectangle((row_box[0], row_box[1], row_box[2] - 1, row_box[3] - 1), radius=RADIUS_TILE, fill=C.SURFACE_RAISED)
+        if preview_regions.get() is not None:
+            _preview_record(row_box, _map_name(map_guid),
+                            [m for m in matches if str(m.get("mapGuid")) == str(map_guid)], map_guid=map_guid)
         map_place = season_map_marks.get(str(map_guid))
         if map_place:
             season_map_wash(canvas, row_box, C, RADIUS_TILE)
@@ -5135,6 +5299,10 @@ async def _render_period_image(
             )
             games = data.get("games", 0)
             wins = data.get("wins", 0)
+            if preview_regions.get() is not None:
+                _preview_region((right_inner, row_y, right_end, row_y + row_h), str(name),
+                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games)},
+                                matches=data.get("preview_matches", ()))
             carry_ratio = _carry_ratio(data, _carry_baseline(stats))
             rated = data.get("rated_games", 0)
             if rated:
@@ -5223,6 +5391,14 @@ async def _render_period_image(
             draw.text((left_inner + 14, center_y), f"{label}：{suffix}", font=_load_font(15), fill=C.FAINT, anchor="lm")
             continue
         row_box = (left_inner, row_y, left_end, row_y + row_h)
+        if preview_regions.get() is not None:
+            fields = {"英雄": _hero_name(entry.get("hero_guid")), "地图": _map_name(entry.get("map_guid"))}
+            if value_type == "data_king":
+                fields[str(entry.get("label"))] = entry.get("value_text")
+            else:
+                fields.update({"结果": _result_color(entry["result"])[0], "时长": _fmt_time(entry["game_time"]),
+                               "KDA": f'{entry["kda"]:.2f}', "Fleta": f'{entry["fleta"]:.2f}%'})
+            _preview_region(row_box, label, fields, matches=[entry.get("match")], match_id=entry.get("match_id"))
         if not await _paste_remote_cover(canvas, row_box, _map_icon_url(entry.get("map_guid")), radius=RADIUS_TILE, tint=None, scrim=C.ROW_SCRIM):
             draw.rounded_rectangle((row_box[0], row_box[1], row_box[2] - 1, row_box[3] - 1), radius=RADIUS_TILE, fill=C.SURFACE_RAISED)
         hero_icon = await _load_summary_image(_hero_icon_url(entry.get("hero_guid")))
@@ -5262,6 +5438,7 @@ async def _render_period_image(
                       fill=C.MUTED, anchor="lm")
             draw_rank_histogram(draw, (left, histogram_y + 28, right, histogram_y + histogram_h),
                                 rank_counts, _load_font(14, bold=True), compact=True)
+    _preview_record((page_left, season_panel_y, page_right, season_panel_y + season_panel_h), "赛季统计", all_matches)
     _card(draw, (page_left, season_panel_y, page_right - 1, season_panel_y + season_panel_h - 1), "赛季统计")
     legend_right = page_right - card_pad
     legend_y = season_panel_y + 31

@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Overstats 控制面板</title>
     <link rel="stylesheet" href="/ui/app.css" />
+    <link rel="stylesheet" href="/ui/match-picker.css" />
+    <link rel="stylesheet" href="/ui/hero-cloud.css" />
+    <link rel="stylesheet" href="/ui/rank-history.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -16,25 +19,105 @@
         <nav id="moduleNav" class="module-nav" aria-label="模块列表"></nav>
         <nav class="module-nav web-only" aria-label="网页模块">
           <button class="module-button is-active" type="button" id="profileNav" aria-current="page">玩家资料</button>
+          <button class="module-button" type="button" id="todayNav">总结</button>
+          <button class="module-button" type="button" id="matchNav">大神对局</button>
+          <button class="module-button" type="button" id="rankNav">段位历史</button>
+          <button class="module-button" type="button" id="heroesNav">英雄云图</button>
         </nav>
+        <div class="sidebar-footer">
+          <button type="button" id="openRuntime" aria-haspopup="dialog">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 6h4m5 0h9M3 12h10m5 0h3M3 18h4m5 0h9"/>
+              <circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="12" r="2.5"/><circle cx="9.5" cy="18" r="2.5"/>
+            </svg>
+            运行设置
+          </button>
+        </div>
       </aside>
 
-      <main class="workspace">
-        <div class="mode-switch" role="group" aria-label="显示模式">
-          <button type="button" id="apiMode" aria-pressed="true">API 请求</button>
-          <button type="button" id="webMode" aria-pressed="false">网页预览</button>
+      <dialog id="settingsDialog" closedby="any" aria-labelledby="settingsTitle">
+        <div class="profile-toolbar">
+          <h2 id="settingsTitle">设置</h2>
+          <button type="button" id="closeSettings" aria-label="关闭设置">×</button>
         </div>
-        <section class="web-only profile-view">
+        <div class="settings-tabs" role="group" aria-label="设置分类">
+          <button type="button" data-pane="general" aria-pressed="true">常规</button>
+          <button type="button" data-pane="defaults" aria-pressed="false">模块默认值</button>
+        </div>
+        <section id="generalPane">
+        <label class="settings-row">缓存历史对局数据
+          <input type="checkbox" role="switch" id="cacheHistory" />
+        </label>
+        <div id="historyStorage">
+          <div>本机缓存占用 <output id="historySize">—</output></div>
+          <button type="button" id="clearHistory" disabled>清除历史对局缓存</button>
+        </div>
+        <div id="historyMessage" role="status"></div>
+        </section>
+        <form id="runtimePane" class="hidden">
+          <div id="runtimeFields" class="setting-fields"></div>
+          <div class="setting-actions"><button type="submit" class="primary-button">保存运行设置</button></div>
+        </form>
+        <form id="defaultsPane" class="hidden">
+          <select id="defaultModule" aria-label="选择模块"></select>
+          <div id="defaultFields" class="setting-fields"></div>
+          <div class="setting-actions">
+            <button type="button" id="resetDefaults" class="ghost-button">恢复默认</button>
+            <button type="submit" class="primary-button">保存默认值</button>
+          </div>
+        </form>
+        <div id="settingsStatus" role="status"></div>
+      </dialog>
+      <main class="workspace">
+        <div class="mode-bar">
+          <div class="mode-switch" role="group" aria-label="显示模式">
+            <button type="button" id="apiMode" aria-pressed="true">API 请求</button>
+            <button type="button" id="webMode" aria-pressed="false">网页预览</button>
+          </div>
+          <button id="openSettings" type="button" aria-label="设置" title="设置" aria-haspopup="dialog">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 2h4l.7 2.6 2 .9 2.4-1.2 2.7 3.5-1.9 2 .1 2.3 2.1 1.8-1.8 4-2.8-.4-1.8 1.4-.3 2.8H9l-.5-2.8-1.9-1.4-2.7.4-1.9-4 2.1-1.8.1-2.3-1.9-2L5 4.3l2.4 1.2 2-.9Z"/>
+              <circle cx="12" cy="12" r="3.5"/>
+            </svg>
+          </button>
+        </div>
+        <section class="web-only profile-view" data-preview-module="dashen-profile">
           <div class="profile-toolbar">
             <h2>玩家资料</h2>
+            <div id="summaryPeriod" class="hidden">
+              <div role="group" aria-label="总结范围">
+                <button type="button" data-scope="today" aria-pressed="true">今日</button>
+                <button type="button" data-scope="yesterday" aria-pressed="false">昨日</button>
+                <button type="button" data-scope="week" aria-pressed="false">本周</button>
+                <button type="button" data-scope="date" aria-pressed="false">选定日期</button>
+              </div>
+              <div id="summaryDates" class="hidden">
+                <input id="summaryDate" type="date" aria-label="开始日期" form="profileForm" disabled required />
+                <span>至</span>
+                <input id="summaryEndDate" type="date" aria-label="结束日期" form="profileForm" disabled />
+              </div>
+            </div>
             <button id="sampleButton" class="ghost-button" type="button">查看示例</button>
           </div>
           <form id="profileForm">
             <select aria-label="目标类型" name="target">
               <option value="bnet_id">战网 ID</option>
               <option value="customer_token">customer_token</option>
+              <option value="stored" hidden>已存储凭据</option>
             </select>
             <input name="player" aria-label="目标值" placeholder="Player#12345" autocomplete="off" required />
+            <div id="savedControls" class="hidden">
+              <select name="storedAccount" aria-label="已存储凭据" class="hidden"></select>
+              <button id="addStored" type="button" class="ghost-button">＋ 添加</button>
+              <button id="deleteStored" type="button" class="ghost-button hidden">删除</button>
+            </div>
+            <select name="cloudMode" aria-label="英雄云图模式" class="hidden" disabled></select>
+            <input name="cloudToken" aria-label="小程序凭据" placeholder="xcxtoken" type="password" autocomplete="off" class="hidden" disabled required />
+            <div id="rankRange" class="hidden">
+              <input name="rankStart" type="number" min="1" aria-label="开始赛季" placeholder="开始赛季" disabled />
+              <span>至</span>
+              <input name="rankEnd" type="number" min="1" aria-label="结束赛季" placeholder="结束赛季" disabled />
+            </div>
             <input name="season" aria-label="赛季" type="number" min="1" placeholder="当前赛季" />
             <select name="mode" aria-label="资料模式">
               <option value="quick">快速</option>
@@ -42,16 +125,65 @@
             </select>
             <label><input type="checkbox" name="previous" checked />允许回退上赛季</label>
             <button class="primary-button" type="submit">查询</button>
+            <fieldset id="matchFilters" aria-label="对局筛选" class="hidden" disabled>
+              <div id="matchCriteria"></div>
+              <div id="matchOptions">
+                <label><input type="checkbox" id="matchFight" />包含角斗领域</label>
+                <label><input type="checkbox" id="matchPrevious" />允许回退上赛季</label>
+                <button type="button" class="ghost-button" id="resetMatchFilters">重置筛选</button>
+              </div>
+            </fieldset>
           </form>
+          <dialog id="loginDialog" closedby="any" aria-labelledby="loginTitle">
+            <div class="profile-toolbar">
+              <h3 id="loginTitle">网易大神扫码登录</h3>
+              <button id="cancelLogin" type="button" class="ghost-button" aria-label="关闭">×</button>
+            </div>
+            <img id="loginCode" class="hidden" alt="网易大神登录二维码" />
+            <p id="loginMessage" role="status"></p>
+            <div id="loginRoles"></div>
+          </dialog>
+          <div id="queryProgress" class="hidden">
+            <div class="query-timing"><span id="queryStage" role="status"></span><span id="queryElapsed"></span></div>
+            <div class="query-track" role="progressbar" aria-valuemax="10" aria-labelledby="queryStage"></div>
+          </div>
           <div id="webStatus" role="status"></div>
           <div class="sheet-controls hidden" id="sheetControls">
             <span id="sheetLabel"></span>
+            <button type="button" class="ghost-button hidden" id="clearPreview">清除缓存</button>
             <button type="button" class="ghost-button" id="zoomOut" aria-label="缩小">−</button>
             <button type="button" class="ghost-button" id="fitSheet">适应宽度</button>
             <button type="button" class="ghost-button" id="zoomIn" aria-label="放大">＋</button>
             <button type="button" class="ghost-button" id="highlight" aria-pressed="false">交互区域</button>
           </div>
           <section id="webResult"></section>
+          <section id="matchPanel" class="hidden" aria-label="大神对局">
+            <div id="matchList"></div>
+            <div id="matchDetail" class="hidden">
+              <div class="match-heading">
+                <button type="button" id="matchBack" class="ghost-button">← 返回</button>
+                <h3 id="matchTitle"></h3>
+                <button type="button" class="ghost-button hidden" id="matchMap">查看地图</button>
+              </div>
+              <div id="matchTabs" class="hidden" role="group" aria-label="对局视图">
+                <button type="button" data-tab="board">单场对局</button>
+                <button type="button" data-tab="personal">个人数据</button>
+                <button type="button" data-tab="review">AI 锐评</button>
+              </div>
+              <div id="matchContent"></div>
+            </div>
+          </section>
+          <dialog id="summaryExplorer" closedby="any" aria-labelledby="explorerTitle">
+            <header>
+              <h3 id="explorerTitle"></h3>
+              <button type="button" id="explorerClose" aria-label="关闭">×</button>
+            </header>
+            <div id="mapViewer" class="hidden">
+              <img id="mapArt" alt="" draggable="false" />
+              <span id="mapMessage" role="status"></span>
+            </div>
+            <div id="explorerRows"></div>
+          </dialog>
           <div id="sheetTip" class="hidden" role="tooltip"></div>
         </section>
         <section class="hero-panel">
@@ -162,6 +294,9 @@
     </div>
 
     __OVERSTATS_UI_BOOTSTRAP__
+    <script src="/ui/rank-history.js"></script>
+    <script src="/ui/match-picker.js"></script>
+    <script src="/ui/hero-cloud.js"></script>
     <script src="/ui/app.js"></script>
   </body>
 </html>

@@ -47,6 +47,7 @@ class DashenSummaryQuery:
     icon_url: str = ""
     scope: str = "today"
     theme: str = "auto"
+    preview_period: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,7 @@ class DashenSummaryRequests:
         payload = await render_summary_payload(query)
         return DashenSummaryWorkerResult(
             scope=scope,
-            title=title_for_scope(scope),
+            title=payload.get("title") or title_for_scope(scope),
             worker_url=str(payload.get("worker_url") or "local-module"),
             payload=payload,
         )

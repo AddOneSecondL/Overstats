@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import sys
 import time
@@ -499,6 +500,16 @@ class OverstatsCoreService:
             "hero_treemap_image",
             lambda: self._handle_dashen_hero_treemap_image(payload),
         )
+
+    async def handle_match_preview(self, payload):
+        from .http_server.match_preview import preview_match
+        return await self.dashen_request_queue.run("match_preview", lambda: preview_match(payload))
+
+    async def handle_today_preview(self, payload):
+        query = DashenSummaryQuery(customer_token=str(payload.get("customer_token") or "").strip(),
+                                   bnet_id=str(payload.get("bnet_id") or "").strip())
+        return await self.dashen_request_queue.run(
+            "today_preview", lambda: dashen_summary_module.preview_summary(query, payload))
 
     async def handle_profile_preview(self, payload: Dict[str, object]) -> Dict[str, object]:
         return await self.dashen_request_queue.run(
@@ -1989,11 +2000,16 @@ class AsyncRunner:
             self.loop.close()
 
 
-def create_server(config: APIConfig) -> ThreadingHTTPServer:
-    # Purge legacy identity storage even when database writes are disabled.
+def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
+    # Standalone local preview does not start maintenance or sync jobs.
     from .db.privacy import purge_player_storage
-    purge_player_storage()
-    query_tool_config = load_query_tool()
+    if web:
+        from .modules.query_tool import read_query_tool
+        catalog = read_query_tool()
+        query_tool_config = {key: catalog.get(key, []) for key in ("heroList", "mapList")}
+    else:
+        purge_player_storage()
+        query_tool_config = load_query_tool()
     service = OverstatsCoreService(
         dashen_max_concurrent_requests=config.dashen_max_concurrent_requests,
         dashen_max_accepted_requests=config.dashen_max_accepted_requests,
@@ -2002,6 +2018,13 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 config.dashen_max_concurrent_requests, config.dashen_max_accepted_requests,
                 "on" if config.enable_database_write else "off")
     async_runner = AsyncRunner()
+    from .http_server.local_profile import LocalProfiles, local_origin
+    local_profiles = LocalProfiles(service.dashen_request_queue)
+    from .http_server import runtime_settings
+    def stream_default():
+        if "OVERSTATS_USE_STREAM_RESPONSE" in os.environ:
+            return config.use_stream_response
+        return runtime_settings.config.USE_STREAM_RESPONSE
     request_metrics_recorder = RequestMetricsRecorder() if config.enable_database_write else None
     if request_metrics_recorder is not None:
         async_runner.run(request_metrics_recorder.start())
@@ -2012,7 +2035,8 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
     if player_identity_recorder is not None:
         async_runner.run(player_identity_recorder.start())
     ow_hero_leaderboard_sync_service = OWHeroLeaderboardSyncService()
-    async_runner.run(ow_hero_leaderboard_sync_service.start())
+    if not web:
+        async_runner.run(ow_hero_leaderboard_sync_service.start())
     previous_match_detail_recorder = dashen_api_client.match_detail_recorder
     previous_player_identity_recorder = dashen_api_client.player_identity_recorder
     previous_request_metrics_recorder = dashen_api_client.request_metrics_recorder
@@ -2029,6 +2053,7 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
             return normalized.rstrip("/") or "/"
 
         def do_GET(self) -> None:
+            runtime_settings.refresh()
             path = self._request_path()
             self._set_metrics_context(path if path.startswith("/api/v2/") else None)
             if path == "/healthz":
@@ -2037,7 +2062,7 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                     {
                         "ok": True,
                         "service": "overstats-core",
-                        "default_stream": config.use_stream_response,
+                        "default_stream": stream_default(),
                         "dashen_max_concurrent_requests": config.dashen_max_concurrent_requests,
                         "dashen_max_accepted_requests": config.dashen_max_accepted_requests,
                     },
@@ -2057,9 +2082,60 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 },
             )
 
+        def _run_preview(self, coro):
+            if self.headers.get("Accept") != "application/x-ndjson":
+                return async_runner.run(coro)
+            from queue import SimpleQueue
+            from .modules.preview_progress import track
+
+            # Only the HTTP worker writes to the socket. Slow clients must
+            # never block the shared asyncio loop.
+            events = SimpleQueue()
+            history = self.headers.get("X-Preview-History", "")
+            if len(history) != 32 or any(c not in "0123456789abcdef" for c in history):
+                history = ""
+            future = asyncio.run_coroutine_threadsafe(track(coro, events.put, history), async_runner.loop)
+            future.add_done_callback(lambda _: events.put(None))
+            self.close_connection = True
+            self._preview_stream = True
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for stage in iter(events.get, None):
+                    self.wfile.write(json.dumps(stage).encode() + b"\n")
+                result = future.result()
+                self.wfile.write(b'{"stage":"receiving","step":9}\n')
+                return result
+            except OSError:
+                future.cancel()
+                raise
+
         def do_POST(self) -> None:
+            runtime_settings.refresh()
             path = self._request_path()
             self._set_metrics_context(path if path.startswith("/api/v2/") else None)
+            if path == "/ui/local-profile":
+                self.close_connection = True
+                if not local_origin(self):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "仅支持本机网页访问"})
+                    return
+                try:
+                    if not 0 < int(self.headers.get("Content-Length", 0)) <= 131072:
+                        raise ValueError
+                    body = self._read_json_body()
+                    run = self._run_preview if body.get("action") in ("profile", "today", "match") else async_runner.run
+                    result = run(local_profiles.dispatch(body))
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "本地请求无效，请刷新页面后重试"})
+                except Exception:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "message": "本人资料查询失败，请检查凭据或网络"})
+                else:
+                    self._send_json(HTTPStatus.OK, {"ok": True, **result})
+                return
             if path == "/api/v2/auto-route":
                 self._handle_auto_route_post()
                 return
@@ -2193,8 +2269,8 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
                 self._handle_dashen_profile_image_post()
                 return
 
-            if path in {"/api/v2/dashen-profile", "/ui/profile"}:
-                self._handle_dashen_profile_post(preview=path == "/ui/profile")
+            if path in {"/api/v2/dashen-profile", "/ui/profile", "/ui/today", "/ui/match"}:
+                self._handle_dashen_profile_post(preview=path.startswith("/ui/"))
                 return
 
             if path in {"/api/v2/career-personality", "/api/v2/career-personality/image"}:
@@ -2325,7 +2401,7 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
             route = str(payload.get("route") or "default")
             text = str(payload.get("text") or "")
-            stream = _coerce_bool(payload.get("stream"), config.use_stream_response)
+            stream = _coerce_bool(payload.get("stream"), stream_default())
             extra = payload.get("extra")
             if extra is not None and not isinstance(extra, dict):
                 self._send_json(
@@ -3641,7 +3717,12 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
             try:
                 handler = service.handle_profile_preview if preview else service.handle_dashen_profile
-                result = async_runner.run(handler(payload))
+                if self._request_path() == "/ui/today":
+                    handler = service.handle_today_preview
+                elif self._request_path() == "/ui/match":
+                    handler = service.handle_match_preview
+                run = self._run_preview if preview else async_runner.run
+                result = run(handler(payload))
             except ModuleError as exc:
                 self._send_json(
                     HTTPStatus(exc.status_code),
@@ -4811,7 +4892,12 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
         def _send_json(self, status: HTTPStatus, payload: Dict[str, object]) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            if getattr(self, "_preview_stream", False):
+                self.wfile.write(body + b"\n")
+                return
             self.send_response(status)
+            if self._request_path() == "/ui/local-profile":
+                self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -4821,6 +4907,9 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
         def _send_binary(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
             self.send_response(status)
+            path = self._request_path()
+            if path == "/" or (path.startswith("/ui/") and path.endswith((".js", ".css"))):
+                self.send_header("Cache-Control", "no-cache")
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -4861,10 +4950,12 @@ def create_server(config: APIConfig) -> ThreadingHTTPServer:
 
     def server_close() -> None:
         asset_warmup_stop.set()
+        async_runner.run(local_profiles.close())
         dashen_api_client.match_detail_recorder = previous_match_detail_recorder
         dashen_api_client.player_identity_recorder = previous_player_identity_recorder
         dashen_api_client.request_metrics_recorder = previous_request_metrics_recorder
-        async_runner.run(ow_hero_leaderboard_sync_service.close())
+        if not web:
+            async_runner.run(ow_hero_leaderboard_sync_service.close())
         if player_identity_recorder is not None:
             async_runner.run(player_identity_recorder.close())
         if match_detail_recorder is not None:

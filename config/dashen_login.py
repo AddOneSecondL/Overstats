@@ -572,8 +572,13 @@ async def _wait_for_qr_login(session: _DashenHttpSession) -> None:
 async def _poll_login(session: _DashenHttpSession, path: Path) -> None:
     from PIL import Image
 
-    while True:
-        qr_uuid, image_bytes = await session.create_qr()
+    grid = []
+
+    def display(image_bytes, message):
+        nonlocal grid
+        if image_bytes is None:
+            _render_terminal_qr(grid, message, path)
+            return
         try:
             with Image.open(io.BytesIO(image_bytes)) as image:
                 image.save(path, format="PNG")
@@ -581,7 +586,15 @@ async def _poll_login(session: _DashenHttpSession, path: Path) -> None:
             raise AccountError(f"无法保存登录二维码：{exc}") from exc
         grid = _qr_grid(image_bytes)
 
-        _render_terminal_qr(grid, "请用网易大神 APP 扫码确认登录（Ctrl+C 取消）", path)
+        _render_terminal_qr(grid, message, path)
+
+    await scan_qr(session, display)
+
+
+async def scan_qr(session, display):
+    while True:
+        qr_uuid, image_bytes = await session.create_qr()
+        display(image_bytes, "请用网易大神 APP 扫码确认登录（Ctrl+C 取消）")
         scanned = False
         while True:
             status = await session.poll_qr_status(qr_uuid)
@@ -593,14 +606,14 @@ async def _poll_login(session: _DashenHttpSession, path: Path) -> None:
                 scanned = True
                 break
             # Expired or cancelled -> request a fresh QR code.
-            _render_terminal_qr(grid, "二维码已过期，正在刷新…", path)
+            display(None, "二维码已过期，正在刷新…")
             await asyncio.sleep(1)
             break
 
         if not scanned:
             continue
 
-        _render_terminal_qr(grid, "已扫码，请在网易大神 APP 点击确认登录…", path)
+        display(None, "已扫码，请在网易大神 APP 点击确认登录…")
         confirmed = False
         while True:
             auth = await session.poll_qr_auth(qr_uuid)
@@ -611,7 +624,7 @@ async def _poll_login(session: _DashenHttpSession, path: Path) -> None:
             if code == "200":
                 confirmed = True
                 break
-            _render_terminal_qr(grid, "扫码已取消或过期，正在刷新二维码…", path)
+            display(None, "扫码已取消或过期，正在刷新二维码…")
             await asyncio.sleep(1)
             break
 
@@ -622,6 +635,13 @@ async def _poll_login(session: _DashenHttpSession, path: Path) -> None:
         if str(cookie_resp.get("retCode") or "") != "200":
             raise AccountError("写入登录态失败，请重试。")
         return
+
+
+async def report_token(session, role, server):
+    data = await session.post("game/report/getReportToken", {
+        "appKey": "bn", "roleId": role, "server": str(server), "source": 1, "type": "yearly",
+    })
+    return _validate_report_token(data, role, server)
 
 
 async def _login_http(role, server, on_verified):
@@ -643,17 +663,7 @@ async def _login_http(role, server, on_verified):
             if role is None:
                 role_data = await session.post("role-web/list/getRoleBindingListByAppKey", {"appKey": "bn"})
                 role = _choose_role_terminal(_extract_roles(role_data, server))
-            token_data = await session.post(
-                "game/report/getReportToken",
-                {
-                    "appKey": "bn",
-                    "roleId": role,
-                    "server": str(server),
-                    "source": 1,
-                    "type": "yearly",
-                },
-            )
-            token = _validate_report_token(token_data, role, server)
+            token = await report_token(session, role, server)
             on_verified(role, token)
         except asyncio.TimeoutError:
             raise AccountError("等待扫码超时，请重试。") from None
