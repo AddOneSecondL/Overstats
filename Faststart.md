@@ -4,7 +4,33 @@
 
 ## 概览
 
-`overstats` 至少需要在 [`overstats/config/config.py`](./config/config.py) 中配置一个大神账号：
+至少需要一个大神账号。可以扫码添加，也可以手动配置。
+
+## 扫码添加本地账号
+
+需要 Chrome 和与 Overstats 同级的 OverstatsTokenService 项目。在 Overstats 目录运行以下命令。
+
+```powershell
+python -m pip install -r ../OverstatsTokenService/requirements.txt
+python add_account.py
+```
+
+运行 `python run.py` 时，如果只有示例账号，程序会自动打开登录窗口。用大神 APP 扫码确认即可，无需按 Enter。
+程序会读取当前服务器绑定的守望先锋角色并申请报告 token。有多个角色时在浏览器中点选一个。
+首次启动会在保存成功后关闭临时浏览器并继续启动服务。关闭窗口或等待超过 5 分钟会取消登录。
+已有账号时不会自动弹窗。若单独运行 `python add_account.py` 追加账号，请重启正在运行的服务。
+只想测试时运行 `python add_account.py --dry-run`，不会写入账号池或在终端输出凭据。
+自动识别失败时可用 `--role-id` 指定数字 ID（获取方式见下方第二步）。
+也可用 `--name` 指定别名，或用 `--service-dir` 指定其他位置的 OverstatsTokenService。
+登录使用临时浏览器目录，无需启动常驻服务。
+
+扫码账号以明文保存在已被 Git 忽略的 `config/local_accounts/<role_id>.json`，启动时与手动账号合并。
+请勿分享或打包该目录。重复角色或名称会被拒绝。要移除扫码账号，请删除对应文件并重启。
+云端外部账号池与环境变量账号不使用本地扫码配置。
+
+## 手动配置
+
+在 [`config/config.py`](./config/config.py) 中配置大神账号：
 
 ```python
 DASHEN_ACCOUNTS = [

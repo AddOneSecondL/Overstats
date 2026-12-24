@@ -55,6 +55,7 @@ from .summary_style import (
     RADIUS_CHIP,
     RADIUS_TILE,
     enable_summary_theme,
+    is_christmas,
     horizontal_gradient,
     horizontal_scrim,
     sticker_outline as _sticker_outline,
@@ -1917,9 +1918,30 @@ def _draw_group_title_badges(
     return curr_x, drawn, max_bottom
 
 
+def _christmas_card_header(draw, x, y, right, title):
+    # Keep the 62px header and leave room for timeline and season legends.
+    draw.rounded_rectangle((x+1, y+1, right-1, y+53), radius=RADIUS_CARD-1, fill=C.CHRISTMAS_BAND)
+    draw.rectangle((x+1, y+23, right-1, y+53), fill=C.CHRISTMAS_BAND)
+    draw.line((x+1, y+54, right-1, y+54), fill=C.CHRISTMAS_GOLD, width=2)
+    cx, cy = x + 29, y + 31
+    for side in (-1, 1):
+        leaf = [(0, 2), (1, -7), (6, -6), (9, -12), (16, -12),
+                (13, -5), (15, -2), (9, 0), (8, 4)]
+        draw.polygon([(cx+side*dx, cy+dy) for dx, dy in leaf], fill=(28, 142, 87))
+        draw.line((cx, cy+2, cx+side*12, cy-8), fill=(146, 211, 128), width=1)
+    for dx, dy in ((-5, 3), (5, 3), (0, 9)):
+        bx, by = cx+dx, cy+dy
+        draw.ellipse((bx-5, by-5, bx+5, by+5), fill=(220, 36, 60), outline=(255, 178, 139))
+        draw.ellipse((bx-2, by-3, bx, by-1), fill=(255, 240, 211))
+    draw.text((x+53, y+15), title, font=_load_font(24, bold=True), fill=C.CHRISTMAS_TITLE)
+
+
 def _card(draw, box, title):
     x1, y1, x2, y2 = box
     draw.rounded_rectangle(box, radius=RADIUS_CARD, fill=C.SURFACE, outline=C.STROKE, width=1)
+    if hasattr(C, "CHRISTMAS_BAND"):
+        _christmas_card_header(draw, x1, y1, x2, title)
+        return
     draw.polygon([(x1 + 25, y1 + 21), (x1 + 31, y1 + 21), (x1 + 27, y1 + 41), (x1 + 21, y1 + 41)], fill=C.ACCENT)
     draw.text((x1 + 40, y1 + 17), title, font=_load_font(24, bold=True), fill=C.INK)
 
@@ -2498,6 +2520,49 @@ def _stamp_mercy_sticker(canvas, name, center, size, angle, opacity, *, fit=None
     sticker.putalpha(sticker.getchannel("A").point(lambda level: level * opacity // 255))
     x, y = center
     canvas.alpha_composite(sticker, (x - sticker.width // 2, y - sticker.height // 2))
+
+
+def _make_christmas_background(size):
+    from random import Random
+
+    canvas = horizontal_gradient(size, *C.CHRISTMAS_BG)
+    draw = ImageDraw.Draw(canvas, "RGBA")
+    width, height = size
+    rng = Random(1225)
+    for _ in range(width * height // 1500):
+        x, y = rng.randrange(width), rng.randrange(height)
+        r = rng.choice((1, 1, 2, 3))
+        draw.ellipse((x-r, y-r, x+r, y+r), fill=(255, 255, 247, rng.randrange(65, 210)))
+
+    # Keep the string of lights within the 32px top margin.
+    colors = ("#ef4054", "#ffd36a", "#42c493", "#fff7db")
+    for x in range(0, width, 200):
+        draw.arc((x, -14, x+200, 14), 0, 180, fill="#19463c", width=2)
+        for i, offset in enumerate((25, 75, 125, 175)):
+            cx, cy = x + offset, 9 if i in (0, 3) else 13
+            draw.rectangle((cx-2, cy, cx+2, cy+4), fill="#19463c")
+            draw.ellipse((cx-5, cy+4, cx+5, cy+16), fill=colors[i], outline="#fff3c4")
+            draw.ellipse((cx-2, cy+6, cx, cy+8), fill="white")
+    return canvas.convert("RGBA")
+
+
+def _draw_christmas_tree(canvas, center):
+    # Draw at double resolution in the same banner slot as the Mercy artwork.
+    tree = Image.new("RGBA", (304, 328))
+    draw = ImageDraw.Draw(tree)
+    draw.rounded_rectangle((134, 268, 170, 318), radius=6, fill="#965334")
+    for y, half, green in ((136, 144, "#10614d"), (90, 115, "#138064"), (42, 80, "#239577")):
+        points = [(152, y), (152+half, y+144), (152, y+158), (152-half, y+144)]
+        draw.polygon(points, fill=green, outline="#fff5d9", width=5)
+        draw.arc((152-half, y+24, 152+half, y+125), 48, 132, fill="#ffd574", width=5)
+        for dx, color in ((-half//2, "#ee354b"), (0, "#fff3c3"), (half//2, "#ef4054")):
+            cy = y + (125 if dx == 0 else 116)
+            draw.ellipse((144+dx, cy-8, 160+dx, cy+8), fill=color, outline="white", width=2)
+    draw.polygon([(152, 2), (162, 25), (188, 28), (168, 46), (174, 72),
+                  (152, 58), (130, 72), (136, 46), (116, 28), (142, 25)],
+                 fill="#ffca43", outline="#fff8d6", width=4)
+    tree = tree.resize((152, 164), Image.Resampling.LANCZOS)
+    canvas.alpha_composite(tree, (center[0]-76, center[1]-82))
 
 
 def _make_mercy_background(size):
@@ -4465,7 +4530,9 @@ async def _render_period_image(
         for match, detail in detail_pairs
         if (key := _award_key({"match": match})) in period_keys
     ]
-    if theme == "auto" and _mercy_only_period(visual_title_text, period_keys, period_players):
+    if theme == "auto" and is_christmas():
+        theme = "christmas"
+    elif theme == "auto" and _mercy_only_period(visual_title_text, period_keys, period_players):
         theme = "mercy"
     if theme != "auto":
         enable_summary_theme(theme)
@@ -4728,7 +4795,12 @@ async def _render_period_image(
     await _prefetch_summary_images(prefetch_urls)
     _render_step("ASSET_PREFETCH_DONE", extra=f"url_candidates={len(prefetch_urls)}")
 
-    canvas = _make_mercy_background((width, height)) if mercy_theme else await _make_period_background((width, height), matches)
+    if theme == "christmas":
+        canvas = _make_christmas_background((width, height))
+    elif mercy_theme:
+        canvas = _make_mercy_background((width, height))
+    else:
+        canvas = await _make_period_background((width, height), matches)
     draw = _summary_draw(canvas)
     _render_step("BACKGROUND_DONE")
 
@@ -4736,7 +4808,9 @@ async def _render_period_image(
     banner_map = map_rows[0][0] if map_rows else None
     if not await _paste_remote_cover(canvas, header_box, _map_icon_url(banner_map), radius=RADIUS_CARD, tint=None, scrim=C.BANNER_SCRIM):
         draw.rounded_rectangle((page_left, header_top, page_right - 1, header_bottom - 1), radius=RADIUS_CARD, fill=C.SURFACE)
-    if mercy_theme:
+    if theme == "christmas":
+        _draw_christmas_tree(canvas, (728, header_bottom - 102))
+    elif mercy_theme:
         _stamp_mercy_sticker(canvas, "pink-mercy", (728, header_bottom - 102), 158, -8, 165)
         _stamp_mercy_sticker(canvas, "rose-gold-heart", (642, header_bottom - 58), 49, 14, 126)
     draw.rounded_rectangle((page_left, header_top, page_right - 1, header_bottom - 1), radius=RADIUS_CARD, outline=C.STROKE, width=1)
@@ -4750,7 +4824,7 @@ async def _render_period_image(
     else:
         draw.ellipse((avatar_x, avatar_y, avatar_x + avatar_size - 1, avatar_y + avatar_size - 1), fill=C.SURFACE_RAISED)
 
-    draw.text((name_x, name_y), display_name, font=name_font, fill=C.INK)
+    draw.text((name_x, name_y), display_name, font=name_font, fill=getattr(C, "CHRISTMAS_TITLE", C.INK))
     if appreciation is not None:
         canvas.paste(appreciation, (appreciation_x, round(name_y + (name_h - appreciation.height) / 2)), appreciation)
     if risk_badge_width:

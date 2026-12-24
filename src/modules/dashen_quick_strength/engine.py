@@ -24,6 +24,40 @@ DEFAULT_SCORE_LOOKBACK = MAX_SCORE_LOOKBACK
 DEFAULT_STREAK_HISTORY_PAGES = 1
 DEFAULT_MATCH_CONCURRENCY = 4
 
+def build_hero_role_map(config):
+    return {str(hero[key]).strip(): normalize_role_type(hero["roleType"])
+            for hero in config.get("heroList") or [] if isinstance(hero, dict) and hero.get("roleType")
+            for key in ("heroGuid", "heroId", "guid", "id") if hero.get(key)}
+
+
+def match_strength_share(data, customer_token, hero_role_map):
+    from ..dashen_summary.runtime.match_awards import rates, team_strength
+
+    seconds = _safe_int(data.get("gameTimeSec"))
+    if seconds < 180:
+        return None
+    roles = {"tank": "Tank", "damage": "Damage", "dps": "Damage", "offense": "Damage",
+             "support": "Support", "healer": "Support"}
+
+    def records(players):
+        for player in players:
+            heroes = [h for h in player.get("heroList") or [] if isinstance(h, dict)]
+            main = max(heroes, key=lambda h: _safe_float(h.get("userTimeSec")), default={})
+            guid = None
+            if _safe_float(main.get("userTimeSec")) > 0:
+                guid = main.get("heroGuid") or main.get("heroId")
+            role = hero_role_map.get(str(guid or player.get("heroGuid")))
+            yield {"role": roles.get(role, "Unknown"), "rates": rates(player, seconds)}
+
+    own, enemy = data.get("teammateList") or [], data.get("enemyList") or []
+    if any(not isinstance(p, dict) for p in own + enemy):
+        return None
+    if customer_token and any(p.get("customerToken") == customer_token for p in enemy):
+        own, enemy = enemy, own
+    sample = team_strength(list(records(own)), list(records(enemy)))
+    return sample[0] if sample is not None else None
+
+
 def match_hero_usage(data: Dict[str, Any], source_match: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Heroes the queried player used in a match, most played first, with their share of match time.
 
@@ -269,7 +303,7 @@ class DashenQuickStrengthEngine:
                 "matches": [],
             }
 
-        hero_role_map = self._build_hero_role_map(config)
+        hero_role_map = build_hero_role_map(config)
         match_detail_cache: Dict[str, Dict[str, Any]] = {}
         match_detail_tasks: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
         player_competitive_cache: Dict[tuple[str, str], Dict[str, Any]] = {}
@@ -318,6 +352,7 @@ class DashenQuickStrengthEngine:
         async def build_one(source_match: Dict[str, Any]) -> Dict[str, Any]:
             async with semaphore:
                 return await self._build_match_point(
+                    customer_token=customer_token,
                     source_match=source_match,
                     live_season=live_season,
                     hero_role_map=hero_role_map,
@@ -371,6 +406,7 @@ class DashenQuickStrengthEngine:
     async def _build_match_point(
         self,
         *,
+        customer_token: str,
         source_match: Dict[str, Any],
         live_season: int,
         hero_role_map: Dict[str, str],
@@ -383,6 +419,9 @@ class DashenQuickStrengthEngine:
             return self._empty_match_point(source_match)
 
         data = detail_payload.get("data") if isinstance(detail_payload.get("data"), dict) else {}
+        if isinstance(data.get("totalCount"), dict):
+            data = {**data, **data["totalCount"]}
+        share = match_strength_share(data, customer_token, hero_role_map)
         participants: List[Dict[str, Any]] = []
         for team_key, side in (("teammateList", "team"), ("enemyList", "enemy")):
             for player in data.get(team_key, []) or []:
@@ -404,7 +443,7 @@ class DashenQuickStrengthEngine:
                 )
 
         if not participants:
-            return self._empty_match_point(source_match)
+            return {**self._empty_match_point(source_match), "own_strength_pct": share}
 
         meta_results = await asyncio.gather(
             *(
@@ -475,6 +514,7 @@ class DashenQuickStrengthEngine:
             "all_role_range": _range_dict(latest_all_role_scores),
             "current_role_range": _range_dict(current_role_scores),
             "current_all_role_range": _range_dict(current_all_role_scores),
+            "own_strength_pct": share,
             "team_scores": list(team_scores),
             "enemy_scores": list(enemy_scores),
             # Temporarily disabled to avoid extra quick-history fanout.
@@ -483,25 +523,6 @@ class DashenQuickStrengthEngine:
             "heroes": match_hero_usage(data, source_match),
             "_used_previous_season_fallback": used_previous_fallback,
         }
-
-    def _build_hero_role_map(self, config: Dict[str, Any]) -> Dict[str, str]:
-        role_map: Dict[str, str] = {}
-        for hero in config.get("heroList", []) or []:
-            if not isinstance(hero, dict):
-                continue
-            hero_guid = str(
-                hero.get("heroGuid")
-                or hero.get("heroId")
-                or hero.get("guid")
-                or hero.get("id")
-                or ""
-            ).strip()
-            if not hero_guid:
-                continue
-            role_type = normalize_role_type(hero.get("roleType"))
-            if role_type:
-                role_map[hero_guid] = role_type
-        return role_map
 
     def _empty_match_point(self, source_match: Dict[str, Any]) -> Dict[str, Any]:
         return {

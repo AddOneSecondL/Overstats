@@ -5,6 +5,7 @@ import os
 from typing import Any, Optional, Tuple
 
 from . import config
+from .local_accounts import merged_accounts
 
 _EXTERNAL_ACCOUNTS = None
 
@@ -110,7 +111,7 @@ def _configured_accounts() -> Any:
     role_id = os.getenv("OVERSTATS_DASHEN_ROLE_ID")
     token = os.getenv("OVERSTATS_DASHEN_TOKEN")
     if role_id is None and token is None:
-        return getattr(config, "DASHEN_ACCOUNTS", [])
+        return merged_accounts(getattr(config, "DASHEN_ACCOUNTS", []))
     # Never mix a function-specific account with credentials baked into code.
     if not role_id or not role_id.strip() or not token or not token.strip():
         raise ValueError("OVERSTATS_DASHEN_ROLE_ID and OVERSTATS_DASHEN_TOKEN must both be set and non-empty.")

@@ -88,7 +88,7 @@ CHART_HEAD = 70
 CHART_PAD = 26
 AXIS_W = 96
 PLOT_H = 620
-MATCH_LABEL_H = 112
+MATCH_LABEL_H = 154
 CHART_CARD_H = CHART_HEAD + PLOT_H + MATCH_LABEL_H + CHART_PAD + 10
 LEGEND_H = 66
 TILE_INSET = 4
@@ -769,6 +769,23 @@ def _draw_match_label(
         anchor="lm",
     )
     draw.text((right - pad, top + 92), f"{avg_score:.0f}" if avg_score > 0 else "--", font=meta_font, fill=C.TEXT, anchor="rm")
+
+    share = match.get("own_strength_pct")
+    if share is None:
+        return
+    own = round(share)
+    blue, red = (64, 175, 255), (255, 104, 112)
+    font = _ui_font(16, bold=True)
+    x1, x2 = left + pad, right - pad
+    draw.text((x1, top + 119), f"我 {own}%", font=font, fill=blue, anchor="lm")
+    draw.text((x2, top + 119), f"敌 {100 - own}%", font=font, fill=red, anchor="rm")
+    # Magnify close matches around 50% without changing the reported shares.
+    fraction = max(0.0, min(1.0, (share - 43) / 14))
+    split = x1 + round((x2 - x1) * fraction)
+    if split > x1:
+        draw.rounded_rectangle((x1, top + 134, split - 1, top + 140), radius=2, fill=blue)
+    if split < x2:
+        draw.rounded_rectangle((split + 1, top + 134, x2, top + 140), radius=2, fill=red)
 
 
 def _draw_score_distribution_bars(

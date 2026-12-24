@@ -13,7 +13,7 @@ try:
 except ModuleNotFoundError:
     from src.constants.ranks import get_rank_score, raw_rank_score_to_strength, strength_score_to_rank
 
-from ..dashen_quick_strength.engine import match_hero_usage
+from ..dashen_quick_strength.engine import build_hero_role_map, match_hero_usage, match_strength_share
 from .requests import DashenCompetitiveStrengthRequests, get_live_dashen_season, normalize_role_type
 
 
@@ -215,9 +215,13 @@ class DashenCompetitiveStrengthEngine:
                 player_competitive_tasks.pop(cache_key, None)
             return player_competitive_cache[cache_key]
 
+        hero_role_map = build_hero_role_map(config)
+
         async def build_one(source_match: Dict[str, Any]) -> Dict[str, Any]:
             async with semaphore:
                 return await self._build_match_point(
+                    hero_role_map=hero_role_map,
+                    customer_token=customer_token,
                     source_match=source_match,
                     live_season=live_season,
                     get_match_detail=get_match_detail,
@@ -270,6 +274,8 @@ class DashenCompetitiveStrengthEngine:
     async def _build_match_point(
         self,
         *,
+        hero_role_map: Dict[str, str],
+        customer_token: str,
         source_match: Dict[str, Any],
         live_season: int,
         get_match_detail: Any,
@@ -281,6 +287,9 @@ class DashenCompetitiveStrengthEngine:
             return self._empty_match_point(source_match)
 
         data = detail_payload.get("data") if isinstance(detail_payload.get("data"), dict) else {}
+        if isinstance(data.get("totalCount"), dict):
+            data = {**data, **data["totalCount"]}
+        share = match_strength_share(data, customer_token, hero_role_map)
         participants: List[Dict[str, Any]] = []
         current_scores: List[int] = []
         team_scores: List[int] = []
@@ -303,7 +312,7 @@ class DashenCompetitiveStrengthEngine:
                         enemy_scores.append(converted_score)
 
         if not participants:
-            return self._empty_match_point(source_match)
+            return {**self._empty_match_point(source_match), "own_strength_pct": share}
 
         meta_results = await asyncio.gather(
             *(get_player_competitive_meta(item["player_token"]) for item in participants),
@@ -342,6 +351,7 @@ class DashenCompetitiveStrengthEngine:
             "all_role_range": all_role_range,
             "current_role_range": dict(role_range),
             "current_all_role_range": dict(all_role_range),
+            "own_strength_pct": share,
             "team_scores": list(team_scores),
             "enemy_scores": list(enemy_scores),
             "team_streak_avg": 0.0,

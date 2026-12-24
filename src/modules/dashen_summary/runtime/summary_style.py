@@ -345,7 +345,62 @@ MERCY_NIGHT = SimpleNamespace(**{
 })
 
 THEMES = {NIGHT.NAME: NIGHT, DAY.NAME: DAY}
-SUMMARY_THEME_VARIANTS = {"mercy": {DAY.NAME: MERCY_DAY, NIGHT.NAME: MERCY_NIGHT}}
+CHRISTMAS_DAY = SimpleNamespace(**{
+    **vars(DAY),
+    "INK": (9, 77, 56),
+    "CHRISTMAS_TITLE": (157, 26, 49),
+    "CHRISTMAS_BAND": (250, 231, 213),
+    "CHRISTMAS_GOLD": (199, 145, 60),
+    "INFO": (156, 36, 57),
+    "TEAL": (9, 108, 77),
+    "STAT_LABEL": (17, 79, 58),
+    "STAT_RATE": (146, 40, 50),
+    "AXIS_LABEL": (30, 88, 64),
+    "AXIS_TEXT": (65, 99, 78),
+    "CHART_TOTAL": (152, 39, 57),
+    "TEXT": (40, 74, 63),
+    "MUTED": (74, 99, 88),
+    "ACCENT": (176, 32, 54),
+    "ROSTER_PLAYED": (176, 32, 54),
+    "SURFACE": (255, 251, 236, 238),
+    "SURFACE_RAISED": (255, 255, 247, 246),
+    "SURFACE_SUNKEN": (219, 235, 223, 230),
+    "STROKE": (27, 95, 70, 64),
+    "SCRIM": (255, 249, 230),
+    "CHRISTMAS_BG": ((154, 202, 181), (241, 218, 177)),
+})
+
+CHRISTMAS_NIGHT = SimpleNamespace(**{
+    **vars(NIGHT),
+    "INK": (255, 243, 205),
+    "CHRISTMAS_TITLE": (255, 218, 132),
+    "CHRISTMAS_BAND": (91, 30, 47),
+    "CHRISTMAS_GOLD": (227, 177, 86),
+    "INFO": (255, 166, 164),
+    "TEAL": (119, 230, 181),
+    "STAT_LABEL": (206, 239, 214),
+    "STAT_RATE": (255, 217, 139),
+    "AXIS_LABEL": (191, 227, 204),
+    "AXIS_TEXT": (169, 204, 187),
+    "CHART_TOTAL": (255, 218, 132),
+    "CHART_BASE": (8, 38, 34),
+    "CHART_AREA": (21, 74, 57),
+    "TEXT": (218, 237, 225),
+    "MUTED": (164, 198, 186),
+    "ACCENT": (255, 207, 103),
+    "ROSTER_PLAYED": (255, 207, 103),
+    "SURFACE": (9, 42, 37, 232),
+    "SURFACE_RAISED": (22, 66, 56, 240),
+    "SURFACE_SUNKEN": (5, 29, 28, 210),
+    "STROKE": (255, 213, 137, 58),
+    "SCRIM": (8, 38, 34),
+    "CHRISTMAS_BG": ((9, 76, 61), (83, 23, 42)),
+})
+
+SUMMARY_THEME_VARIANTS = {
+    "mercy": {DAY.NAME: MERCY_DAY, NIGHT.NAME: MERCY_NIGHT},
+    "christmas": {DAY.NAME: CHRISTMAS_DAY, NIGHT.NAME: CHRISTMAS_NIGHT},
+}
 _ACTIVE_THEME = ContextVar("summary_theme", default=NIGHT)
 
 
@@ -370,6 +425,13 @@ def _local_tz():
         return ZoneInfo("Asia/Shanghai")
     except Exception:
         return datetime.timezone(datetime.timedelta(hours=8), name="Asia/Shanghai")
+
+
+def is_christmas(now=None):
+    now = now or datetime.datetime.now(_local_tz())
+    if now.tzinfo is not None:
+        now = now.astimezone(_local_tz())
+    return now.month == 12 and now.day >= 24
 
 
 def _env_hour(name, default):
