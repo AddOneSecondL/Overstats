@@ -3,3 +3,4 @@ curl_cffi>=0.14,<1
 Pillow>=10,<12
 pypinyin>=0.55,<1
 tzdata>=2024.1
+wasmtime>=25,<45

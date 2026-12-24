@@ -87,15 +87,6 @@
     elements.replyMeta.textContent = message;
   }
 
-  function escapeHtml(text) {
-    return String(text || "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
   function revokeUrl(url) {
     if (!url) {
       return;
@@ -320,12 +311,20 @@
   }
 
   function renderModuleNav() {
-    elements.moduleNav.innerHTML = "";
+    if (elements.moduleNav.childElementCount) {
+      Array.from(elements.moduleNav.children).forEach((button, index) => {
+        const active = modules[index].id === state.activeModuleId;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      return;
+    }
     modules.forEach((item) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "module-button" + (item.id === state.activeModuleId ? " is-active" : "");
-      button.innerHTML = "<strong>" + escapeHtml(item.title) + "</strong><span>" + escapeHtml(item.description) + "</span>";
+      button.textContent = item.title;
+      button.setAttribute("aria-pressed", String(item.id === state.activeModuleId));
       button.addEventListener("click", function () {
         if (state.activeModuleId === item.id) {
           return;

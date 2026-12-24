@@ -6,23 +6,24 @@
 
 至少需要一个大神账号。可以扫码添加，也可以手动配置。
 
-## 扫码添加本地账号
+## 安装与启动
 
-需要 Chrome 和与 Overstats 同级的 OverstatsTokenService 项目。在 Overstats 目录运行以下命令。
+普通运行不需要 Playwright 或浏览器。如果没有扫码环境，请先按下方“手动配置”填写自己的账号，或将自己已生成的本地账号文件安全复制到 config/local_accounts/，再运行以下命令。
 
-```powershell
-python -m pip install -r ../OverstatsTokenService/requirements.txt
-python add_account.py
-```
+    python -m pip install -r requirements.txt
+    python run.py
 
-运行 `python run.py` 时，如果只有示例账号，程序会自动打开登录窗口。用大神 APP 扫码确认即可，无需按 Enter。
-程序会读取当前服务器绑定的守望先锋角色并申请报告 token。有多个角色时在浏览器中点选一个。
-首次启动会在保存成功后关闭临时浏览器并继续启动服务。关闭窗口或等待超过 5 分钟会取消登录。
-已有账号时不会自动弹窗。若单独运行 `python add_account.py` 追加账号，请重启正在运行的服务。
-只想测试时运行 `python add_account.py --dry-run`，不会写入账号池或在终端输出凭据。
-自动识别失败时可用 `--role-id` 指定数字 ID（获取方式见下方第二步）。
-也可用 `--name` 指定别名，或用 `--service-dir` 指定其他位置的 OverstatsTokenService。
-登录使用临时浏览器目录，无需启动常驻服务。
+## 终端扫码登录（纯 Python，无需浏览器）
+
+默认扫码功能使用纯 Python（`httpx` + `Pillow` + `wasmtime`），不需要 Playwright、浏览器或 `zxing-cpp`。
+
+仅有示例账号时，终端会直接显示大神登录二维码。用网易大神 APP 扫码确认，多个绑定角色时按提示选择。
+凭据保存成功后，临时登录会话自动关闭，服务继续启动。已有真实账号时会跳过登录。
+终端底部会显示二维码图片的临时路径。若扫码不成功，请打开该图片扫码。二维码过期后会覆盖原图，请重新打开图片。扫码流程结束时自动删除临时文件，请勿分享登录二维码。
+
+- 追加账号时运行 `python add_account.py`，保存后重启正在运行的服务。
+- 如需改用可见浏览器扫码，可安装 Playwright 后使用 `--browser`；使用 `--dry-run` 仅验证登录不写入账号池。
+- 使用 `--name` 指定本地别名，或使用 `--role-id` 指定数字角色 ID。
 
 扫码账号以明文保存在已被 Git 忽略的 `config/local_accounts/<role_id>.json`，启动时与手动账号合并。
 请勿分享或打包该目录。重复角色或名称会被拒绝。要移除扫码账号，请删除对应文件并重启。

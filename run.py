@@ -25,7 +25,7 @@ else:
 def ensure_local_account():
     if not needs_first_login(loader._configured_accounts()):
         return
-    print("检测到仅有示例账号，正在打开大神扫码登录窗口。", flush=True)
+    print("检测到仅有示例账号，正在加载大神登录二维码。", flush=True)
     result = subprocess.run([sys.executable, str(Path(__file__).with_name("add_account.py"))])
     if result.returncode or needs_first_login(loader._configured_accounts()):
         raise SystemExit("未完成首次账号配置，服务未启动。")

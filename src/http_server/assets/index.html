@@ -12,12 +12,36 @@
         <div class="sidebar-head">
           <p class="eyebrow">Overstats</p>
           <h1>网页控制面板</h1>
-          <p class="sidebar-copy">请先在左侧选择模块，然后在右侧查看 JSON、图片以及比赛详情回复包。</p>
         </div>
         <nav id="moduleNav" class="module-nav" aria-label="模块列表"></nav>
+        <nav class="module-nav web-only" aria-label="网页模块">
+          <button class="module-button is-active" type="button" id="profileNav" aria-current="page">玩家资料</button>
+        </nav>
       </aside>
 
       <main class="workspace">
+        <div class="mode-switch" role="group" aria-label="显示模式">
+          <button type="button" id="apiMode" aria-pressed="true">API 请求</button>
+          <button type="button" id="webMode" aria-pressed="false">网页预览</button>
+        </div>
+        <section class="web-only profile-view">
+          <div class="profile-toolbar">
+            <h2>玩家资料</h2>
+            <button id="sampleButton" class="ghost-button" type="button">查看示例</button>
+          </div>
+          <form id="profileForm">
+            <select aria-label="目标类型" name="target">
+              <option value="bnet_id">战网 ID</option>
+              <option value="customer_token">customer_token</option>
+            </select>
+            <input name="player" aria-label="目标值" placeholder="Player#12345" autocomplete="off" required />
+            <input name="season" aria-label="赛季" type="number" min="1" placeholder="当前赛季" />
+            <label><input type="checkbox" name="previous" checked />允许回退上赛季</label>
+            <button class="primary-button" type="submit">查询</button>
+          </form>
+          <div id="webStatus" role="status"></div>
+          <section id="webResult"></section>
+        </section>
         <section class="hero-panel">
           <div>
             <p class="eyebrow">当前模块</p>
