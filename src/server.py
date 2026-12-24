@@ -1634,15 +1634,16 @@ class OverstatsCoreService:
         bnet_id = str(payload.get("bnet_id") or payload.get("bnetId") or "").strip()
         full_id = str(payload.get("full_id") or payload.get("fullId") or "").strip()
         customer_token = str(payload.get("customer_token") or payload.get("customerToken") or "").strip()
-        result = await dashen_summary_module.query_summary(
-            DashenSummaryQuery(
-                customer_token=customer_token,
-                bnet_id=bnet_id,
-                full_id=full_id,
-                scope=scope,
-                theme=str(payload.get("theme", "auto")),
-            )
+        query = DashenSummaryQuery(
+            customer_token=customer_token,
+            bnet_id=bnet_id,
+            full_id=full_id,
+            scope=scope,
+            theme=str(payload.get("theme", "auto")),
         )
+        if payload.get("stats_only") is True:
+            return await dashen_summary_module.query_stats(query)
+        result = await dashen_summary_module.query_summary(query)
         resolved = result.resolved_bnet
         return {
             "ok": True,
@@ -2136,6 +2137,10 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 else:
                     self._send_json(HTTPStatus.OK, {"ok": True, **result})
                 return
+            if path == "/api/v2/mcp/chat":
+                self._handle_mcp_chat_post()
+                return
+
             if path == "/api/v2/auto-route":
                 self._handle_auto_route_post()
                 return
@@ -2660,6 +2665,23 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 return
 
             self._send_binary(HTTPStatus.OK, image_body, "image/png")
+
+        def _handle_mcp_chat_post(self) -> None:
+            from .modules.mcp_chat import chat
+
+            try:
+                payload = self._read_json_body()
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json", "message": "需要 JSON 对象。"})
+                return
+            try:
+                result = async_runner.run(chat(service, payload))
+            except ModuleError as exc:
+                self._send_json(HTTPStatus(exc.status_code), {"ok": False, "error": exc.error, "message": exc.message})
+            except Exception:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "message": "MCP 查询失败。"})
+            else:
+                self._send_json(HTTPStatus.OK, result)
 
         def _handle_auto_route_post(self) -> None:
             try:

@@ -7,6 +7,8 @@ Overstats 是一个基于网易大神上游接口封装的守望先锋本地数�
 
 ## 功能概览
 
+- 可选 [MCP 服务](MCP.md) 提供 7 个只读查询工具，支持 stdio 和本机 Streamable HTTP。
+
 - Provides a dedicated `ow_shop` module with Battle.net shop JSON and image endpoints.
 - Provides a dedicated `ow_guess` module with bot-facing OW quiz replies endpoints.
 - Provides a dedicated `patch_notes` module with Blizzard patch-note JSON and image endpoints.

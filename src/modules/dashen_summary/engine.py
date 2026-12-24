@@ -552,7 +552,28 @@ async def _build_image_base64(
     return image_b64
 
 
-async def render_summary_payload(query: Any) -> Dict[str, Any]:
+def period_stats(matches: List[Dict[str, Any]]) -> Dict[str, Any]:
+    outcomes = {"1": "wins", "-1": "losses", "2": "losses", "0": "draws"}
+    stats = dict.fromkeys(("wins", "losses", "draws", "unknown"), 0)
+    for match in matches:
+        stats[outcomes.get(str(match.get("matchRet")), "unknown")] += 1
+    # Missing stats are common for stadium games. Never count them as zero.
+    averages = {}
+    for key in ("kill", "assist", "death", "heroDamage", "cure", "resistDamage"):
+        values = []
+        for match in matches:
+            try:
+                value = float(match.get(key))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if 0 <= value < float("inf"):
+                values.append(value)
+        if values:
+            averages[key] = {"mean": round(sum(values) / len(values), 2), "samples": len(values)}
+    return {"match_count": len(matches), **stats, "averages": averages}
+
+
+async def render_summary_payload(query: Any, *, stats_only: bool = False) -> Dict[str, Any]:
     runtime = _load_runtime()
     scope = str(getattr(query, "scope", "today") or "today").strip().lower()
     period = getattr(query, "preview_period", None)
@@ -573,8 +594,9 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
 
     async with SUMMARY_SEMAPHORE:
         resolved = _resolved_target_from_query(query)
-        report("正在获取玩家名片", 2)
-        resolved = await _ensure_target_icon_url(resolved)
+        if not stats_only:
+            report("正在获取玩家名片", 2)
+            resolved = await _ensure_target_icon_url(resolved)
         customer_token = resolved["customer_token"]
         if not customer_token:
             raise ModuleError(
@@ -632,6 +654,9 @@ async def render_summary_payload(query: Any) -> Dict[str, Any]:
                 status_code=404,
                 details={"scope": scope},
             )
+
+        if stats_only:
+            return {"ok": True, "scope": scope, "title": title_text, "summary": period_stats(period_matches)}
 
         if not period:
             report("正在读取赛季战绩", 4)

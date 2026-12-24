@@ -1,0 +1,4 @@
+# Optional standalone adapter. The HTTP backend uses requirements.txt.
+mcp>=1.30,<2
+httpx>=0.28,<1
+pydantic>=2.11,<3

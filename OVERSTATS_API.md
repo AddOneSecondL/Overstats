@@ -1090,6 +1090,8 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 
 ## 3. `dashen_summary`
 
+日、昨日和周总结的 JSON 接口支持可选布尔字段 `stats_only`。设为 `true` 时跳过图片生成和赛季天气查询，仅返回 `ok`、`scope`、`title` 和 `summary`。其中 `summary` 包含 `match_count`、`wins`、`losses`、`draws`、`unknown` 和 `averages`。每个有数据的指标以 `{"mean": 4.5, "samples": 2}` 表示场均值和有效样本数。省略该参数沿用下方默认响应。时间范围见 [MCP 使用说明](MCP.md)。
+
 端点：
 
 - `POST /api/v2/dashen-summary/today`
@@ -1216,6 +1218,18 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 历史段位和赛季总结共用 `queue_key`。预设职责和角斗领域各按重装、输出、支援记录，开放职责的综合段位使用 `open:overall`。
 
 ## 5. 其他公共接口
+
+### `POST /api/v2/mcp/chat`
+
+使用服务端 `ANALYSIS_*` 模型连接配置，按需调用现有 7 个 MCP 工具，返回中文文本。该接口会消耗模型额度，仅向可信调用方开放。无需另开 18081 端口。
+
+```json
+{"text":"分析我最近十场竞技","bnet_id":"玩家#12345","targets":[]}
+```
+
+`text` 必填，最多 600 字。`bnet_id` 表示发送者绑定的完整战网名。机器人传入的 `targets` 是本次允许查询的其他战网名列表，最多两项，必须出现在正文里。省略列表时仍要求显式目标出现在正文里。仅 private 节点支持 `private_query_mode=2`，由 nb2core 提供 `private_credentials`（战网名到自查询凭据的映射），未获授权的玩家不回退为常规查询。请保护传输链路，不记录请求体。服务端不会将凭据映射发给模型。
+
+成功示例为 `{"ok":true,"answer":"……","tools":["get_matches"]}`。每个请求最多 5 次工具调用、4 次模型请求，总超时 140 秒。未配置模型时返回 HTTP 503 和 `analysis_not_configured`。接口使用现有查询队列，模型只能使用只读工具。
 
 ### `POST /api/v2/auto-route`
 

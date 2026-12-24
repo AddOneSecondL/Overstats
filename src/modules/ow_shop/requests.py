@@ -4,8 +4,10 @@ import logging
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any, Dict, Optional
@@ -18,7 +20,7 @@ REQUEST_TIMEOUT_SECONDS = 20.0
 IMAGE_CACHE_MAX_CONCURRENCY = 6
 REQUEST_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-    "Referer": "https://us.shop.battle.net/",
+    "Referer": "https://shop.battlenet.com.cn/zh-cn/family/overwatch",
 }
 
 
@@ -39,11 +41,8 @@ SHOP_SECTION_SOURCES: tuple[OWShopSource, ...] = (
     ),
     OWShopSource(
         title="赛季物品",
-        url=(
-            "https://shop.battlenet.com.cn/api/card-collection?"
-            "id=blt9f0779a1ce3674d7&id=bltf6f3754ef9ac5efe&id=bltff44f3db7e349cb3"
-            "&id=blt11708b9adcddb5e2&id=blt9463b6e951095627&locale=zh-cn&mobileFlow=false"
-        ),
+        # The storefront rotates this page's cards each season.
+        url="https://shop.battlenet.com.cn/api/itemshop/pages/blt208fed59ae2347c8?userId=0&locale=zh-CN&mobileFlow=false",
     ),
     OWShopSource(
         title="光子水晶商店",
@@ -72,6 +71,9 @@ class OWShopItem:
     price_currency: str
     price_discount_percentage: int
     image_url: str
+    product_url: str = ""
+    price_from: bool = False
+    expires_at_ms: Optional[int] = None
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "OWShopItem":
@@ -84,8 +86,11 @@ class OWShopItem:
             product_ids=tuple(_coerce_product_ids(product_ids)),
             price_raw=_coerce_price_raw(payload.get("price_raw", payload.get("priceRaw"))),
             price_currency=str(payload.get("price_currency", payload.get("priceCurrency")) or "UNK").strip() or "UNK",
-            price_discount_percentage=max(0, int(payload.get("price_discount_percentage", payload.get("priceDiscountPercentage")) or 0)),
+            price_discount_percentage=_discount(payload.get("price_discount_percentage", payload.get("priceDiscountPercentage"))),
             image_url=normalize_image_url(str(payload.get("image_url", payload.get("imageUrl")) or "").strip()),
+            product_url=_product_url(payload.get("product_url")),
+            price_from=bool(payload.get("price_from")),
+            expires_at_ms=_timestamp(payload.get("expires_at_ms")),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -97,6 +102,9 @@ class OWShopItem:
             "price_currency": self.price_currency,
             "price_discount_percentage": self.price_discount_percentage,
             "image_url": self.image_url,
+            "product_url": self.product_url,
+            "price_from": self.price_from,
+            "expires_at_ms": self.expires_at_ms,
         }
 
 
@@ -105,6 +113,7 @@ class OWShopSection:
     title: str
     expires_text: str
     items: tuple[OWShopItem, ...]
+    refresh_at_ms: Optional[int] = None
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "OWShopSection":
@@ -113,12 +122,14 @@ class OWShopSection:
             title=str(payload.get("title") or "").strip(),
             expires_text=str(payload.get("expires_text", payload.get("expiresText")) or "").strip(),
             items=tuple(OWShopItem.from_dict(item) for item in list(raw_items or []) if isinstance(item, Mapping)),
+            refresh_at_ms=_timestamp(payload.get("refresh_at_ms")),
         )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "title": self.title,
             "expires_text": self.expires_text,
+            "refresh_at_ms": self.refresh_at_ms,
             "item_count": len(self.items),
             "items": [item.to_dict() for item in self.items],
         }
@@ -146,26 +157,35 @@ class OWShopRequests:
         return self.normalize_section_payload(source, payload)
 
     def normalize_section_payload(self, source: OWShopSource, payload: Any) -> OWShopSection:
-        expires_text = ""
-        raw_items: Sequence[Mapping[str, Any]] = []
-
+        now = self.now_ms_factory()
+        refresh_at = None
+        raw_items = []
         if isinstance(payload, list):
             raw_items = [item for item in payload if isinstance(item, Mapping)]
-        elif isinstance(payload, Mapping):
-            collections = payload.get("mtxCollections")
-            if isinstance(collections, list) and collections:
-                first_collection = collections[0]
-                if isinstance(first_collection, Mapping):
-                    items = first_collection.get("items")
-                    if isinstance(items, list):
-                        raw_items = [item for item in items if isinstance(item, Mapping)]
-            expires_text = format_expiry_text(payload.get("expiresAtMs"), now_ms=self.now_ms_factory())
-
-        items = tuple(self.normalize_item_payload(item) for item in raw_items)
+        elif isinstance(payload, Mapping) and not payload.get("requireAuthentication"):
+            refresh_at = _timestamp(payload.get("expiresAtMs"))
+            for collection in payload.get("mtxCollections") or []:
+                if not isinstance(collection, Mapping) or not isinstance(collection.get("items"), list):
+                    continue
+                rotation = _timestamp(collection.get("expiresAtMs"))
+                if rotation and rotation <= now:
+                    continue
+                if rotation and (not refresh_at or rotation < refresh_at):
+                    refresh_at = rotation
+                raw_items.extend(item for item in collection["items"] if isinstance(item, Mapping))
+        items = []
+        if not refresh_at or refresh_at > now:
+            for entry in raw_items:
+                if not str(entry.get("title") or "").strip():
+                    continue
+                item = self.normalize_item_payload(entry)
+                if not item.expires_at_ms or item.expires_at_ms > now:
+                    items.append(item)
         return OWShopSection(
             title=source.title,
-            expires_text=expires_text,
-            items=tuple(item for item in items if item.title or item.image_url),
+            expires_text=format_expiry_text(refresh_at, now_ms=now),
+            items=tuple(items),
+            refresh_at_ms=refresh_at,
         )
 
     def normalize_item_payload(self, payload: Mapping[str, Any]) -> OWShopItem:
@@ -177,8 +197,11 @@ class OWShopRequests:
             product_ids=tuple(_coerce_product_ids(payload.get("productIds"))),
             price_raw=_coerce_price_raw(price_payload.get("raw")),
             price_currency=str(price_payload.get("currency") or "UNK").strip() or "UNK",
-            price_discount_percentage=max(0, int(price_payload.get("discountPercentage") or 0)),
+            price_discount_percentage=_discount(price_payload.get("discountPercentage")),
             image_url=normalize_image_url(str(image_payload.get("url") or "")),
+            product_url=_product_url(payload.get("destination")),
+            price_from=price_payload.get("label") == "起",
+            expires_at_ms=_timestamp(payload.get("expiresAtMs")),
         )
 
     async def cache_images(
@@ -254,6 +277,8 @@ class OWShopRequests:
         try:
             with os.fdopen(fd, "wb") as file:
                 file.write(content)
+            if not await asyncio.to_thread(is_valid_image_file, Path(temp_path)):
+                return None
             Path(temp_path).replace(target_path)
         finally:
             try:
@@ -317,10 +342,30 @@ def is_valid_image_file(path: Path) -> bool:
         return False
 
 
+def _product_url(value: Any) -> str:
+    prefix = "https://shop.battlenet.com.cn/zh-cn"
+    path = str(value or "").removeprefix(prefix)
+    if re.fullmatch(r"/(?:family/overwatch/items/\d{1,12}(?:/[\w-]+)?/?|product/overwatch-[\w-]{1,120}(?:\?p=\d{1,12})?)", path):
+        return prefix + path
+    return ""
+
+
+def _discount(value: Any) -> int:
+    rate = _safe_int(value) or 0
+    return rate if 0 < rate < 100 else 0
+
+
+def _timestamp(value: Any) -> Optional[int]:
+    stamp = _safe_int(value)
+    return stamp if stamp and 10**12 <= stamp <= 4 * 10**12 else None
+
+
 def _coerce_price_raw(value: Any) -> int | float:
     try:
         numeric = float(value)
     except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(numeric) or numeric < 0:
         return 0
     if numeric.is_integer():
         return int(numeric)
@@ -328,6 +373,8 @@ def _coerce_price_raw(value: Any) -> int | float:
 
 
 def _coerce_product_ids(value: Any) -> tuple[int, ...]:
+    if not isinstance(value, (tuple, list)):
+        return ()
     return tuple(
         item
         for item in (_safe_int(entry) for entry in list(value or []))
@@ -338,5 +385,5 @@ def _coerce_product_ids(value: Any) -> tuple[int, ...]:
 def _safe_int(value: Any) -> Optional[int]:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None

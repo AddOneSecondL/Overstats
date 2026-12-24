@@ -4,3 +4,4 @@ Pillow>=10,<12
 pypinyin>=0.55,<1
 tzdata>=2024.1
 wasmtime>=25,<45
+mcp>=1.30,<2

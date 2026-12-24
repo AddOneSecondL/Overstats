@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime as dt
 import json
 import os
@@ -17,7 +17,7 @@ except ModuleNotFoundError:
     from src.modules.errors import ModuleError
 
 from .render import MAX_RENDER_BYTES, RenderedImage, render_ow_shop
-from .requests import OWShopRequests, OWShopSection, SHOP_SECTION_SOURCES
+from .requests import OWShopRequests, OWShopSection, SHOP_SECTION_SOURCES, format_expiry_text
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -25,7 +25,7 @@ DEFAULT_CACHE_ROOT = PROJECT_ROOT / "cache" / "ow_shop"
 CACHE_TTL_SECONDS = 15 * 60
 OW_SHOP_UNAVAILABLE_MESSAGE = "OW 商店数据暂时不可用。"
 
-RENDER_CACHE_VERSION = "v2"
+RENDER_CACHE_VERSION = "v3"
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,7 @@ class OWShopModule:
         self.data_cache_path = self.cache_root / "shop_data.json"
         self.image_cache_path = self.cache_root / f"shop_image.{RENDER_CACHE_VERSION}.rendered"
         self.stale_image_cache_paths = (
+            self.cache_root / "shop_image.v2.rendered",
             self.cache_root / "shop_image.rendered",
             self.cache_root / "shop_image.png",
             self.cache_root / "shop_image.jpg",
@@ -80,14 +81,17 @@ class OWShopModule:
             self._write_json_atomic(self.data_cache_path, snapshot)
             self._delete_stale_render_cache()
 
+        now_ms = int(self.time_provider() * 1000)
+        sections = []
+        for payload in snapshot.get("sections", []):
+            section = OWShopSection.from_dict(payload)
+            if section.refresh_at_ms:
+                section = replace(section, expires_text=format_expiry_text(section.refresh_at_ms, now_ms=now_ms))
+            sections.append(section)
         output = OWShopOutput(
             generated_at=str(snapshot.get("generated_at") or self._format_generated_at(self.time_provider())),
             cache_ttl_seconds=int(snapshot.get("cache_ttl_seconds") or CACHE_TTL_SECONDS),
-            sections=tuple(
-                OWShopSection.from_dict(payload)
-                for payload in list(snapshot.get("sections") or [])
-                if isinstance(payload, dict)
-            ),
+            sections=tuple(sections),
         )
 
         if not render:
@@ -134,12 +138,33 @@ class OWShopModule:
                 details={"failures": failures},
             )
 
+        # Cross-listed products (e.g. Invasion) belong to their dedicated
+        # section. Never deduplicate by title or by a bundle's component IDs.
+        dedicated = {i.product_url for s in sections if s.title != "赛季物品" for i in s.items if i.product_url}
+        seen = set()
+        unique = []
+        for section in sections:
+            items = []
+            for item in section.items:
+                if item.product_url:
+                    if item.product_url in seen or (section.title == "赛季物品" and item.product_url in dedicated):
+                        continue
+                    seen.add(item.product_url)
+                items.append(item)
+            if items:
+                unique.append(replace(section, items=tuple(items)))
         timestamp = float(self.time_provider())
+        expires = [s.refresh_at_ms for s in unique if s.refresh_at_ms]
+        expires.extend(i.expires_at_ms for s in unique for i in s.items if i.expires_at_ms)
+        ttl = min(CACHE_TTL_SECONDS, 60) if len(sections) < len(SHOP_SECTION_SOURCES) else CACHE_TTL_SECONDS
+        if expires:
+            ttl = min(ttl, max(1, int(min(expires) / 1000 - timestamp)))
         return {
+            "version": RENDER_CACHE_VERSION,
             "generated_at": self._format_generated_at(timestamp),
             "cached_at": timestamp,
-            "cache_ttl_seconds": CACHE_TTL_SECONDS,
-            "sections": [section.to_dict() for section in sections],
+            "cache_ttl_seconds": ttl,
+            "sections": [section.to_dict() for section in unique],
         }
 
     async def _render_sections(self, sections: Sequence[OWShopSection], generated_at: str) -> RenderedImage:
@@ -181,7 +206,7 @@ class OWShopModule:
         except Exception as exc:
             logging.getLogger("overstats").error(f"failed to read ow_shop cache {self.data_cache_path}", exc_info=exc, extra={"file_only": True})
             return None
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or payload.get("version") != RENDER_CACHE_VERSION:
             return None
         cached_at = float(payload.get("cached_at") or 0)
         ttl = max(1, int(payload.get("cache_ttl_seconds") or CACHE_TTL_SECONDS))

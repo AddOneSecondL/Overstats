@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
+import re
 from typing import Any, Mapping, Sequence
 
 from ...constants.backgrounds import build_random_map_background
@@ -52,13 +54,14 @@ def render_ow_shop(
         raise RuntimeError("OW shop render requires at least one section.")
 
     font_section = _load_font(50)
-    font_title = _load_font(30)
-    font_price = _load_font(24)
-    font_desc = _load_font(20)
+    font_title = _load_font(27)
+    font_price = _load_font(23)
+    font_desc = _load_font(19)
     font_meta = _load_font(20)
 
     cols = 3
     card_w = 380
+    card_h = 334
     gap = 20
     padding = 40
     canvas_w = padding * 2 + cols * card_w + (cols - 1) * gap
@@ -76,10 +79,16 @@ def render_ow_shop(
                 "y": current_y,
             }
         )
-        if section.expires_text:
+        refresh_text = section.expires_text
+        if section.refresh_at_ms:
+            # An absolute label stays accurate for cached renders.
+            refresh_text = datetime.fromtimestamp(
+                section.refresh_at_ms / 1000, tz=timezone(timedelta(hours=8))
+            ).strftime("%m/%d %H:%M 北京时间")
+        if refresh_text:
             text_entries.append(
                 {
-                    "text": f"{REFRESH_LABEL}: {section.expires_text}",
+                    "text": f"{REFRESH_LABEL}  {refresh_text}",
                     "font": font_meta,
                     "color": TEXT_MUTED,
                     "x": canvas_w - padding - 320,
@@ -89,12 +98,10 @@ def render_ow_shop(
 
         current_y += 80
         col_idx = 0
-        for item in section.items:
-            is_huge = len(item.product_ids) > 8 or HUGE_BUNDLE_KEYWORD in item.title
+        for index, item in enumerate(section.items):
+            # Highlight the lead collection once, not every OWCS team bundle.
+            is_huge = index == 0 and (len(item.product_ids) > 8 or HUGE_BUNDLE_KEYWORD in item.title)
             if is_huge:
-                if col_idx > 0:
-                    current_y += card_w + gap
-                    col_idx = 0
                 width = canvas_w - padding * 2
                 height = int(width * 0.5)
                 layout_entries.append({"item": item, "x": padding, "y": current_y, "w": width, "h": height})
@@ -107,16 +114,16 @@ def render_ow_shop(
                     "x": padding + col_idx * (card_w + gap),
                     "y": current_y,
                     "w": card_w,
-                    "h": card_w,
+                    "h": card_h,
                 }
             )
             col_idx += 1
             if col_idx >= cols:
-                current_y += card_w + gap
+                current_y += card_h + gap
                 col_idx = 0
 
         if col_idx > 0:
-            current_y += card_w + gap
+            current_y += card_h + gap
         current_y += 40
 
     final_img = build_random_map_background(
@@ -130,10 +137,15 @@ def render_ow_shop(
         final_img = Image.new("RGBA", (canvas_w, current_y + padding), BACKGROUND_RGB + (255,))
     draw = ImageDraw.Draw(final_img, "RGBA")
     draw.text(
+        (padding, 20),
+        f"战网国服商城  ·  {sum(len(section.items) for section in sections)} 件商品",
+        font=font_meta, fill=(255, 198, 105),
+    )
+    draw.text(
         (canvas_w - padding - 320, 20),
-        f"{GENERATED_AT_LABEL}: {generated_at}",
+        f"{GENERATED_AT_LABEL}  {generated_at}",
         font=font_meta,
-        fill=(150, 150, 150),
+        fill=(218, 227, 243),
     )
 
     for text_entry in text_entries:
@@ -151,12 +163,14 @@ def render_ow_shop(
         width = int(layout["w"])
         height = int(layout["h"])
         asset_path = asset_paths.get(item.image_url)
-        card_img = _create_card_image(asset_path, width, height, CARD_BG_RGB)
+        bar_height = 96 if width > card_w else 120
+        card_img = _create_card_image(asset_path, width, height - bar_height, CARD_BG_RGB)
         final_img.alpha_composite(card_img, (x, y))
         overlay = _render_text_overlay(
             item=item,
             width=width,
             height=height,
+            bar_height=bar_height,
             font_title=font_title,
             font_desc=font_desc,
             font_price=font_price,
@@ -171,35 +185,40 @@ def _render_text_overlay(
     item: Any,
     width: int,
     height: int,
+    bar_height: int,
     font_title: Any,
     font_desc: Any,
     font_price: Any,
 ) -> Any:
     from PIL import Image, ImageDraw
 
-    title_lines = _wrap_text(item.title, font_title, width - 30)
-    desc_lines = _wrap_text(item.description, font_desc, width - 30) if item.description else []
-    content_height = len(desc_lines) * 25 + len(title_lines) * 35 + 25
-    bar_height = max(content_height, 80)
-
+    title = re.sub(r"^《守望先锋》(?:——)?", "", item.title) or item.title
+    team = re.fullmatch(r"(.+?)“守望先锋冠军系列赛”(20\d\d)合作战队(.+)", title)
+    if team:
+        title_lines = _wrap_text(team[1].strip(), font_title, width - 30)
+        title_lines.extend(_wrap_text(f"OWCS {team[2]} · {team[3]}", font_title, width - 30))
+    else:
+        title_lines = _wrap_text(title, font_title, width - 30)
+    bar_height = max(bar_height, 54 + 31 * len(title_lines))
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay, "RGBA")
-    draw.rounded_rectangle((0, height - bar_height, width, height), radius=20, fill=(0, 0, 0, 180))
-
-    text_y = height - bar_height + 10
-    for line in desc_lines:
-        draw.text((15, text_y), line, font=font_desc, fill=(180, 180, 180))
-        text_y += 25
-    if desc_lines:
-        text_y += 2
-    for line in title_lines:
-        draw.text((15, text_y), line, font=font_title, fill="white")
-        text_y += 35
-
+    top = height - bar_height
+    draw.rounded_rectangle((0, top - 10, width - 1, height - 1), radius=16, fill=(20, 32, 50, 252))
+    draw.rectangle((0, top - 20, width - 1, top + 15), fill=(20, 32, 50, 252))
     label_text, badge_color = _price_label(item.price_raw, item.price_currency)
-    _draw_badge(draw, width - 10, 10, label_text, font_price, badge_color, "black")
+    if item.price_from and item.price_raw > 0:
+        label_text += "起"
+    draw.text((width - 15, top + 4), label_text, font=font_price, fill=badge_color, anchor="rt")
+    desc = item.description.replace(" | ", " · ")
+    desc_max = width - 45 - _text_width(label_text, font_price)
+    if _text_width(desc, font_desc) > desc_max:
+        desc = desc.split(" · ", 1)[-1]
+    if desc:
+        draw.text((15, top + 6), desc, font=font_desc, fill=TEXT_MUTED, anchor="lt")
+    for row, line in enumerate(title_lines):
+        draw.text((15, top + 41 + row * 31), line, font=font_title, fill="white", anchor="lt")
     if int(item.price_discount_percentage or 0) > 0:
-        _draw_badge(draw, width - 10, 50, f"-{int(item.price_discount_percentage)}%", font_desc, (46, 204, 113), "white")
+        _draw_badge(draw, width - 10, 10, f"-{int(item.price_discount_percentage)}%", font_desc, (184, 43, 53), "white")
     return overlay
 
 
@@ -215,7 +234,7 @@ def _create_card_image(image_path: Path | None, target_w: int, target_h: int, bg
                 ratio = max(target_w / float(src_w), target_h / float(src_h))
                 resized = source.resize((max(1, int(src_w * ratio)), max(1, int(src_h * ratio))), _resampling_lanczos())
                 left = max(0, (resized.width - target_w) // 2)
-                top = max(0, (resized.height - target_h) // 2)
+                top = max(0, (resized.height - target_h) // 4)
                 cropped = resized.crop((left, top, left + target_w, top + target_h))
                 card.paste(cropped, (0, 0))
         except Exception:
@@ -308,12 +327,14 @@ def _save_jpeg_bytes(image: Any, *, quality: int) -> bytes:
 
 def _price_label(price_raw: int | float, currency: str) -> tuple[str, tuple[int, int, int]]:
     currency = str(currency or "").upper()
+    if price_raw <= 0 or currency in {"", "UNK"}:
+        return "查看详情", (222, 231, 242)
     if currency == "XWC":
-        return f"{price_raw} 金币", (230, 170, 20)
+        return f"{price_raw:,} 金币", (255, 188, 64)
     if currency == "CPT":
-        return f"{price_raw} 战网点", (180, 20, 20)
+        return f"{price_raw:,} 元", (255, 188, 156)
     if currency == "XVT":
-        return f"{price_raw} 光子水晶", (120, 200, 255)
+        return f"{price_raw:,} 光子水晶", (120, 200, 255)
     return f"{price_raw} 代币", (200, 200, 200)
 
 

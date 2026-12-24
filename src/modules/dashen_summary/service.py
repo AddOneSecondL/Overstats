@@ -61,6 +61,12 @@ class DashenSummaryModule:
             runtime.preview_regions.reset(capture)
             runtime.preview_client.reset(binding)
 
+    async def query_stats(self, query: DashenSummaryQuery) -> Dict[str, Any]:
+        from .engine import render_summary_payload
+
+        resolved, _ = await self._resolve_query(query)
+        return await render_summary_payload(resolved, stats_only=True)
+
     async def query_summary(self, query: DashenSummaryQuery) -> DashenSummaryOutput:
         theme = query.theme.strip().lower()
         if theme != "auto" and theme not in SUMMARY_THEME_VARIANTS:
