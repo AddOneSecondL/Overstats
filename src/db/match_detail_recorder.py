@@ -357,6 +357,9 @@ class MatchDetailRecorder:
             if wait_ms >= 200:
                 logging.getLogger("overstats").debug(f"[anonymous-statistics] enqueue_wait_ms={wait_ms} queued={self._queue.qsize()}")
 
+    async def flush(self):
+        await self._queue.join()
+
     async def close(self) -> None:
         if not self._started or self._closed:
             return
@@ -377,7 +380,9 @@ class MatchDetailRecorder:
                 batch.append(self._queue.get_nowait())
             started = time.monotonic()
             try:
-                await asyncio.to_thread(self._write_batch, batch)
+                counts = await asyncio.to_thread(self._write_batch, batch)
+                if counts and counts.get("comp_data"):
+                    IDPoolDB.summary_revision += 1
             except Exception as exc:
                 # Never log payloads, URLs or identifiers on failure.
                 self.db._warn_once(f"anonymous statistics write failed: {type(exc).__name__}")

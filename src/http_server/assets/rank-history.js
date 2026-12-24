@@ -33,18 +33,24 @@ window.createRankHistory = function (form, result, localHeaders) {
     const division = Number(raw.rank_sub_tier);
     const sub = division > 0 && division <= 5 ? division : 0;
     return {name:name + (sub ? " " + sub : ""),
-      icon:"/ui/ranks/" + (stadium ? "c" : "") + level + ".png",
+      icon:"/ui/ranks/" + (stadium ? "f" : "") + level + "_pure.png",
+      fallback:"/ui/ranks/" + (stadium ? "c" : "") + level + ".png",
       value:(stadium ? level : order.indexOf(level)) * 5 + (sub ? 5 - sub : 0)};
   }
   function badge(value) {
-    const label = el("span","rh-badge",value?.name || "—");
-    if (value) {
-      const icon = new Image();
-      icon.alt = "";
-      icon.onerror = () => icon.remove();
-      icon.src = value.icon;
-      label.prepend(icon);
-    }
+    const label = el("span","rh-badge",value?.name || "暂无段位");
+    const placeholder = el("span","rh-missing","?");
+    placeholder.setAttribute("aria-hidden","true");
+    const artwork = value || rank({rank_level: tiers.indexOf("英杰")}, false);
+    if (!value) label.classList.add("rh-unranked");
+    const icon = new Image();
+    icon.alt = "";
+    icon.onerror = () => {
+      if (icon.getAttribute("src") === artwork.icon) icon.src = artwork.fallback;
+      else icon.replaceWith(placeholder);
+    };
+    icon.src = artwork.icon;
+    label.prepend(icon);
     return label;
   }
   function render(seasons, from, to, player) {
@@ -90,6 +96,10 @@ window.createRankHistory = function (form, result, localHeaders) {
 
   function draw(body, map, from, to) {
     const list = Array.from({length:to-from+1}, (_,i) => ({season:from+i,...map.get(from+i)}));
+    const active = list.filter(item => map.has(item.season));
+    const ranked = active.filter(item => item.current || item.peak);
+    const compact = ranked.length < 4 || ranked.length * 2 < list.length;
+    const busiest = Math.max(0, ...active.map(item => Number(item.matches) || 0));
     const detail = el("div","rh-detail");
     const plot = el("div","rh-plot");
     const scroll = el("div","rh-scroll");
@@ -118,6 +128,42 @@ window.createRankHistory = function (form, result, localHeaders) {
       detail.append(el("span","",item.report ? "赛季总结 · 结算" : "当前"),badge(item.current),el("span","","最高"),badge(item.peak),
         el("span","",item.matches + " 场"),el("span","","胜率 " + item.rate));
     }
+    for (const item of active) {
+      const tr = rows.insertRow(0);
+      const season = tr.insertCell();
+      season.append(el("b","","S" + item.season));
+      if (item.report) season.append(el("small","rh-source",item.inferred ? "赛季总结 · 队列推断" : "赛季总结"));
+      const current = tr.insertCell();
+      current.append(badge(item.current));
+      if (!item.current && !item.peak) current.colSpan = 2;
+      else tr.insertCell().append(badge(item.peak));
+      const count = tr.insertCell();
+      if (compact && busiest && Number.isFinite(item.matches)) {
+        const meter = el("span","rh-meter");
+        const fill = el("i");
+        fill.style.width = 100 * item.matches / busiest + "%";
+        meter.append(fill);
+        count.append(meter);
+      }
+      count.append(String(item.matches));
+      tr.insertCell().textContent = item.rate;
+    }
+    const tableBox = el("div","rh-scroll");
+    tableBox.append(table);
+    if (compact) {
+      const summary = el("div","rh-compact");
+      const peak = ranked.reduce((best, item) => {
+        const rank = item.peak || item.current;
+        return !best || rank.value >= best.rank.value ? {rank,season:item.season} : best;
+      }, null);
+      if (peak) summary.append(el("span","","最高记录 · S" + peak.season),badge(peak.rank));
+      summary.append(el("span","",active.length + " 季有记录"),el("span","",ranked.length + " 季有段位"));
+      if (active.every(item => Number.isFinite(item.matches))) {
+        summary.append(el("strong","","共 " + active.reduce((sum,item) => sum + item.matches,0) + " 场"));
+      }
+      body.replaceChildren(summary,tableBox);
+      return;
+    }
     list.forEach((item,i) => {
       const b = el("button","rh-season");
       b.type = "button";
@@ -141,13 +187,6 @@ window.createRankHistory = function (form, result, localHeaders) {
         dot.style.top = y(value.value) + "%";
         b.append(dot);
       }
-      if (!map.has(item.season)) return;
-      const tr = rows.insertRow(0);
-      tr.insertCell().textContent = "S" + item.season + (item.inferred ? " · 赛季总结（队列推断）" : item.report ? " · 赛季总结" : "");
-      tr.insertCell().append(badge(item.current));
-      tr.insertCell().append(badge(item.peak));
-      tr.insertCell().textContent = item.matches;
-      tr.insertCell().textContent = item.rate;
     });
     detail.setAttribute("aria-live","polite");
     const axis = el("div","rh-axis");
@@ -169,11 +208,8 @@ window.createRankHistory = function (form, result, localHeaders) {
     scroll.append(plot);
     const chart = el("div","rh-chart");
     chart.append(axis,scroll);
-    const tableBox = el("div","rh-scroll");
-    tableBox.append(table);
     body.replaceChildren(detail,legend,chart,tableBox);
-    if (!scores.length) chart.replaceChildren(el("p","rh-empty","暂无已定级的赛季"));
-    focus(list.findLastIndex(item => map.has(item.season)));
+    focus(list.findLastIndex(item => item.current || item.peak));
     scroll.scrollLeft = scroll.scrollWidth;
   }
 

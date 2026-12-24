@@ -54,6 +54,7 @@ class HeroBillboardEntry:
     province: str
     rank_num: int
     ranked_level: int = 0
+    queue: str = ""
 
 
 @dataclass(frozen=True)
@@ -429,6 +430,7 @@ class DashenProfileEngine:
         resolved_name: str = "",
         avatar_bytes: Optional[bytes] = None,
         render_mode: str = "auto",
+        all_heroes: bool = False,
     ) -> ProfileRenderContext:
         card_data = _payload_data(bundle.profile_card)
         sport_data = _payload_data(bundle.sport)
@@ -495,6 +497,7 @@ class DashenProfileEngine:
             sport_data=sport_data,
             billboard_payload=billboard_payload,
             quick_mode=quick_mode,
+            all_heroes=all_heroes,
         )
 
         display_name = str(card_data.get("name") or resolved_name or "").strip()
@@ -788,6 +791,7 @@ class DashenProfileEngine:
         sport_data: Dict[str, Any],
         billboard_payload: Optional[Dict[str, Any]],
         quick_mode: bool,
+        all_heroes: bool = False,
     ) -> tuple[str, tuple[HeroUsageRow, ...], tuple[HeroUsageRow, ...], tuple[HeroBillboardEntry, ...], tuple[HeroBillboardEntry, ...]]:
         hero_title, hero_payload_rows = _resolve_hero_payload_rows(selected_payload, quick_mode=quick_mode)
         overlay_lookup = _build_hero_rank_overlay_lookup(
@@ -800,12 +804,12 @@ class DashenProfileEngine:
 
         open_billboards = [
             entry
-            for entry in (_to_billboard_entry(item) for item in _list_dicts(billboard_data.get("sportOpenHeroBillboardList")))
+            for entry in (_to_billboard_entry(item, "开放") for item in _list_dicts(billboard_data.get("sportOpenHeroBillboardList")))
             if entry is not None
         ]
         preset_billboards = [
             entry
-            for entry in (_to_billboard_entry(item) for item in _list_dicts(billboard_data.get("sportPresetHeroBillboardList")))
+            for entry in (_to_billboard_entry(item, "预设") for item in _list_dicts(billboard_data.get("sportPresetHeroBillboardList")))
             if entry is not None
         ]
 
@@ -813,7 +817,7 @@ class DashenProfileEngine:
         used_preset_indices: set[int] = set()
         hero_rows: list[HeroUsageRow] = []
 
-        for item in hero_payload_rows[:10]:
+        for item in (hero_payload_rows if all_heroes else hero_payload_rows[:10]):
             hero_guid = str(item.get("heroGuid") or item.get("heroId") or "")
             matched_billboards: list[HeroBillboardEntry] = []
 
@@ -1150,7 +1154,7 @@ def _build_hero_rank_overlay_lookup(sport_data: Dict[str, Any], *, six_player: b
     return lookup
 
 
-def _to_billboard_entry(item: Dict[str, Any]) -> Optional[HeroBillboardEntry]:
+def _to_billboard_entry(item: Dict[str, Any], queue: str = "") -> Optional[HeroBillboardEntry]:
     if not isinstance(item, dict):
         return None
     hero_guid = str(item.get("heroGuid") or "")
@@ -1161,6 +1165,7 @@ def _to_billboard_entry(item: Dict[str, Any]) -> Optional[HeroBillboardEntry]:
         province=str(item.get("province") or ""),
         rank_num=_safe_int(item.get("rankNum")),
         ranked_level=_safe_int(item.get("rankedLevel")),
+        queue=queue,
     )
 
 

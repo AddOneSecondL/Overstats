@@ -57,6 +57,7 @@ class OwnProfileClient:
         self.client = DashenAPIClient(
             netease_client=dashen_api_client.netease_client, proxy_client=dashen_api_client.proxy_client,
             credential_pool=DashenCredentialPool([self.account]),
+            match_detail_recorder=dashen_api_client.match_detail_recorder,
         )
 
     async def _get(self, path, **params):
@@ -219,7 +220,7 @@ class LocalProfiles:
             "hero_cloud": {"season", "mode", "include_previous_season"},
             "rank": {"start_season", "end_season"},
             "today": {"scope", "date", "end_date"},
-            "match": {"match_id", "review", "limit", "include_fight", "include_previous_season", "filters"},
+            "match": {"match_id", "review", "page", "limit", "include_fight", "include_previous_season", "filters"},
             "profile": {"season", "mode", "include_previous_season"},
         }[body["action"]]
         if set(body) - {"action", "account"} - allowed:

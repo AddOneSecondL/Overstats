@@ -73,6 +73,7 @@ class DashenProfileModule:
                     resolved_name=(resolved_bnet.full_id if resolved_bnet else query.bnet_id),
                     avatar_bytes=avatar_bytes,
                     render_mode=render_mode,
+                    all_heroes=regions is not None,
                 )
                 report("正在绘制玩家资料", 7)
                 image = render_profile_summary(context) if regions is None else render_profile_summary(context, regions=regions)

@@ -1270,11 +1270,20 @@ function moduleDefaults(id) {
   const matchFilters = byId("matchFilters");
   const criteria = byId("matchCriteria");
   const matchControls = {};
+  const peerType = byId("matchPeerType");
+  const peerValue = byId("matchPeerValue");
+  function resetPeer() {
+    const secret = peerType.value === "sameplay_token";
+    peerValue.value = "";
+    peerValue.type = secret ? "password" : "text";
+    peerValue.placeholder = secret ? "选填，customer_token" : "选填，玩家#12345";
+  }
+  peerType.onchange = resetPeer;
   const matchSpec = moduleSpecs.find(m => m.id === "dashen-match");
   const suggestions = window.__OVERSTATS_UI_BOOTSTRAP__?.matchOptions || {};
   for (const key of ["hero", "role", "map", "map_mode", "mode", "result", "sort", "limit"]) {
     const spec = matchSpec?.fields.find(f => f.id === key);
-    const label = node("label", "", key === "result" ? "对局结果" : spec?.label || key);
+    const label = node("label", "", key === "result" ? "对局结果" : key === "limit" ? "每页场数" : spec?.label || key);
     const options = key === "result" ? ["", "胜利", "失败", "平局"].map(v => choice(v, v || "全部")) : spec?.options;
     const control = matchControls[key] = node(options?.length ? "select" : "input");
     control.id = "match-" + key;
@@ -1310,6 +1319,8 @@ function moduleDefaults(id) {
     if (stadium) byId("matchFight").checked = true;
   }
   function resetFilters(defaults = {}) {
+    peerType.value = "sameplay";
+    resetPeer();
     for (const [key, input] of Object.entries(matchControls)) {
       input.value = defaults[key] || (key === "limit" ? "20" : "");
     }
@@ -1336,18 +1347,112 @@ function moduleDefaults(id) {
     for (const [key, input] of Object.entries(matchControls)) {
       if (key !== "limit" && input.value.trim()) filters[key] = input.value.trim();
     }
-    fetchMatch(identity, {filters, limit:Number(matchControls.limit.value || 20),
-      include_fight:byId("matchFight").checked, include_previous_season:byId("matchPrevious").checked}, ({rows}) => {
+    const shared = Boolean(peerValue.value.trim());
+    if (shared) filters[peerType.value] = peerValue.value.trim();
+    const options = {filters, limit:Number(matchControls.limit.value || 20),
+      include_fight:byId("matchFight").checked, include_previous_season:byId("matchPrevious").checked};
+    const pages = new Map();
+    let current = 0;
+    let loading = false;
+
+    function pager(page, more) {
+      const bar = node("div","battle-pager");
+      for (const step of [-1,1]) {
+        const button = node("button","ghost-button",step < 0 ? "上一页" : "下一页");
+        button.type = "button";
+        button.disabled = step < 0 ? page === 1 : !more;
+        button.onclick = () => load(page + step);
+        if (step > 0) bar.append(node("span","", "第 " + page + " 页"));
+        bar.append(button);
+      }
+      return bar;
+    }
+    function display(data) {
+      const {rows, page, more, baselines} = data;
       if (!rows.length) {
-        status.textContent = "没有符合筛选条件的对局";
+        status.textContent = page === 1 ? (shared ? "没有符合筛选条件的同玩对局" : "没有符合筛选条件的对局") : "已到最后一页";
         return;
       }
+      pages.set(page, data);
       const wins = rows.filter(row => row.result === "胜利").length;
       const heading = node("div", "match-heading");
-      heading.append(node("h3", "", "近期对局"), node("span", "", rows.length + " 场 · " + wins + " 胜"));
-      matchList.append(heading);
-      appendMatches(matchList, rows, (row, button) => openMatch(identity, row.id, button));
-    });
+      heading.append(node("h3", "", shared ? "同玩对局" : "近期对局"), node("span", "", rows.length + " 场 · " + wins + " 胜"), pager(page, more));
+      matchList.replaceChildren(heading);
+      rows.forEach((row,i) => {
+        const button = battleCard(row, (page-1)*options.limit + i+1, baselines);
+        button.onclick = () => openMatch(identity, row.id, button);
+        matchList.append(button);
+      });
+      if (rows.length > 4) matchList.append(pager(page, more));
+      if (current) heading.scrollIntoView({block:"start"});
+      current = page;
+    }
+    async function load(page) {
+      if (loading) return;
+      status.textContent = "";
+      if (pages.has(page)) return display(pages.get(page));
+      loading = true;
+      try {
+        await fetchMatch(identity, {...options,page}, display);
+      } finally {
+        loading = false;
+      }
+    }
+    load(1);
+  }
+
+  function battleCard(row, index, baselines) {
+    const gallery = window.__OVERSTATS_UI_BOOTSTRAP__?.matchGallery;
+    const card = node("button","battle-card");
+    card.type = "button";
+    card.dataset.result = row.result;
+    const map = gallery?.map.find(m => m.name === row.map && m.image);
+    const hero = gallery?.hero.find(h => h.name === row.hero);
+    function icon(url, cls) {
+      const img = new Image();
+      img.className = cls;
+      img.alt = "";
+      img.decoding = "async";
+      img.onerror = () => img.remove();
+      img.src = url;
+      return img;
+    }
+    if (map) card.append(icon(map.image.replace("/thumb/", "/banner/"), "battle-bg"));
+    const info = node("span","battle-info");
+    const label = node("b","",index + ". " + row.map);
+    const modeIcon = gallery?.icons[row.mapMode || map?.group];
+    if (modeIcon) label.append(icon("/ui/glyph/" + modeIcon,"battle-icon"));
+    const subtitle = node("span","battle-meta");
+    if (["tank","dps","healer"].includes(row.role)) subtitle.append(icon("/ui/glyph/" + row.role,"battle-icon"));
+    subtitle.append(row.hero || "未记录", node("b","",row.mode));
+    info.append(label,subtitle);
+    card.append(hero?.image ? icon(hero.image,"battle-portrait") : node("span","battle-portrait","?"),info);
+    for (const columns of [[["K","kill"],["D","death"],["A","assist"]],[["伤害","heroDamage"],["治疗","cure"],["抵挡","resistDamage"]]]) {
+      const group = node("span","battle-stats");
+      for (const [title,key] of columns) {
+        const value = row.stats?.[key], base = baselines?.[key];
+        const cell = node("span","battle-stat");
+        const best = row.best?.includes(key);
+        cell.append(node("small","",title),node("b",best ? "battle-best" : "",value == null ? "—" : Math.round(value).toLocaleString("zh-CN")));
+        if (base && value != null) {
+          const bar = node("span","battle-bar");
+          bar.style.setProperty("--fill",100*value/base.max+"%");
+          bar.style.setProperty("--avg",100*base.avg/base.max+"%");
+          if (value > base.avg) bar.style.setProperty("--tone",key === "death" ? "#ec6c62" : "#60d887");
+          cell.title = (best ? "全场最高 · " : "") + "本页均值 " + base.avg.toFixed(1);
+          cell.append(bar);
+        } else if (best) cell.title = "全场最高";
+        group.append(cell);
+      }
+      card.append(group);
+    }
+    const meta = node("span","battle-end");
+    const date = row.time ? new Date(Number(row.time)).toLocaleString("zh-CN", {
+      month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit"
+    }) : "—";
+    meta.append(node("time","",date),node("span","",row.rank),node("strong","",row.result));
+    card.append(meta);
+    return card;
   }
 
   function heroBadge(name) {
@@ -1465,6 +1570,322 @@ function moduleDefaults(id) {
     refresh();
   }
 
+  function showGlobe(container, globe) {
+    const canvas = node("canvas", "route-globe");
+    const size = 512, radius = size / 2, rad = Math.PI / 180;
+    canvas.width = canvas.height = size;
+    canvas.tabIndex = 0;
+    canvas.setAttribute("aria-label", "地图足迹地球，拖动或用方向键旋转");
+    const ctx = canvas.getContext("2d");
+    const controls = node("div", "route-actions");
+    const toggle = node("button", "ghost-button");
+    const places = node("div", "route-places");
+    controls.append(toggle, node("span", "", "拖动地球或选择地图定位"));
+    container.append(canvas, controls, places);
+
+    // Paint coastlines and the summary's routes once in longitude/latitude space.
+    const map = document.createElement("canvas");
+    const width = map.width = 2048, height = map.height = width / 2;
+    const pen = map.getContext("2d");
+    pen.fillStyle = "#102b48";
+    pen.fillRect(0, 0, width, height);
+    pen.scale(width / 360, height / 180);
+    pen.translate(180, 90);
+    pen.lineWidth = .25;
+    pen.fillStyle = "#367b95";
+    pen.strokeStyle = "#72c6d1";
+    for (const ring of globe.land) {
+      pen.beginPath();
+      for (const [lon, lat] of ring) pen.lineTo(lon, -lat);
+      pen.closePath();
+      pen.fill();
+      pen.stroke();
+    }
+    pen.strokeStyle = "#c8f4ff30";
+    pen.beginPath();
+    for (let x = -180; x < 180; x += 20) { pen.moveTo(x,-90); pen.lineTo(x,90); }
+    for (let y = -80; y <= 80; y += 20) { pen.moveTo(-180,y); pen.lineTo(180,y); }
+    pen.stroke();
+    pen.strokeStyle = "#ffbf67";
+    pen.lineWidth = .65;
+    for (const [[a,x],[b,y]] of globe.legs) {
+      const dx = ((y - x + 540) % 360) - 180;
+      const lift = Math.min(24, Math.hypot(dx,b-a) * .3);
+      for (const shift of [-360,0,360]) {
+        pen.beginPath();
+        pen.moveTo(x + shift,-a);
+        pen.quadraticCurveTo(x + shift + dx/2, -(a+b)/2 - lift, x + shift + dx,-b);
+        pen.stroke();
+      }
+    }
+    const texture = new Uint32Array(pen.getImageData(0,0,width,height).data.buffer);
+    const frame = ctx.createImageData(size,size);
+    const pixels = new Uint32Array(frame.data.buffer);
+    const lookup = new Int32Array(pixels.length);
+    let selected = globe.points.find(p => p.last) || globe.points[0];
+    let [latitude, longitude] = selected.location;
+    let tilt, spin = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let drag, previous = 0, animation;
+    const shade = ctx.createRadialGradient(188,158,72,radius,radius,radius);
+    shade.addColorStop(0,"#ffffff12");
+    shade.addColorStop(.8,"#04152b29");
+    shade.addColorStop(.97,"#02183180");
+    shade.addColorStop(1,"#90e6ff99");
+
+    function paint() {
+      const sin = Math.sin(latitude * rad), cos = Math.cos(latitude * rad);
+      // Inverse orthographic projection. Horizontal rotation only shifts texture columns.
+      if (tilt !== latitude) {
+        tilt = latitude;
+        for (let i=0; i<lookup.length; i++) {
+          const x = (i % size + .5) / radius - 1;
+          const y = 1 - (Math.floor(i / size) + .5) / radius;
+          const zz = 1 - x*x - y*y;
+          if (zz < 0) { lookup[i] = -1; continue; }
+          const z = Math.sqrt(zz);
+          const u = Math.atan2(x, z*cos - y*sin) / rad + 180;
+          const v = 90 - Math.asin(y*cos + z*sin) / rad;
+          lookup[i] = Math.floor(v * height / 180) * width + Math.floor(u * width / 360);
+        }
+      }
+      const offset = Math.round(longitude / 360 * width);
+      for (let i=0; i<lookup.length; i++) {
+        const uv = lookup[i];
+        if (uv >= 0) pixels[i] = texture[(uv & -width) + ((uv + offset) & (width - 1))];
+      }
+      ctx.putImageData(frame,0,0);
+      ctx.fillStyle = shade;
+      ctx.beginPath();
+      ctx.arc(radius,radius,radius,0,2*Math.PI);
+      ctx.fill();
+      const labels = [];
+      ctx.font = "bold 16px sans-serif";
+      ctx.textBaseline = "middle";
+      for (const point of globe.points) {
+        const [lat,lon] = point.location;
+        const angle = (lon-longitude)*rad, h = Math.cos(lat*rad), v = Math.sin(lat*rad);
+        const depth = h*Math.cos(angle);
+        if (v*sin + depth*cos < .04) continue;
+        const x = radius*(1+h*Math.sin(angle)), y = radius*(1-v*cos+depth*sin);
+        ctx.beginPath();
+        ctx.arc(x,y,point === selected ? 7 : 4.5,0,2*Math.PI);
+        ctx.fillStyle = point === selected ? "#ff962f" : "#ffd67d";
+        ctx.fill();
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        labels.push({point,x,y});
+      }
+      const occupied = [];
+      labels.sort((a,b) => Number(b.point === selected) - Number(a.point === selected));
+      for (const {point,x,y} of labels) {
+        const w = ctx.measureText(point.name).width;
+        const left = x > radius ? x-w-11 : x+11;
+        if (occupied.some(r => Math.abs(y-r.y)<23 && left<r.end && left+w>r.start)) continue;
+        occupied.push({start:left-4,end:left+w+4,y});
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#102b48";
+        ctx.strokeText(point.name,left,y);
+        ctx.fillStyle = "white";
+        ctx.fillText(point.name,left,y);
+      }
+    }
+    function tick(now) {
+      if (!canvas.isConnected || !explorer.open || !spin) return;
+      if (now-previous >= 32) {
+        longitude += Math.min(60,now-previous)*.009;
+        previous = now;
+        paint();
+      }
+      animation = requestAnimationFrame(tick);
+    }
+    function rotate(on) {
+      spin = on;
+      cancelAnimationFrame(animation);
+      toggle.textContent = spin ? "暂停旋转" : "自动旋转";
+      if (spin) animation = requestAnimationFrame(tick);
+    }
+    toggle.onclick = () => rotate(!spin);
+    function move(dx,dy) {
+      rotate(false);
+      longitude -= dx;
+      latitude = Math.max(-85,Math.min(85,latitude+dy));
+      paint();
+    }
+    canvas.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      rotate(false);
+      drag = e;
+    };
+    canvas.onpointermove = e => {
+      if (!drag || drag.pointerId !== e.pointerId) return;
+      const scale = 150 / canvas.clientWidth;
+      move((e.clientX-drag.clientX)*scale,(e.clientY-drag.clientY)*scale);
+      drag = e;
+    };
+    canvas.onlostpointercapture = () => { drag = null; };
+    canvas.onkeydown = e => {
+      const d = {ArrowLeft:[-8,0], ArrowRight:[8,0], ArrowUp:[0,-8], ArrowDown:[0,8]}[e.key];
+      if (d) { e.preventDefault(); move(...d); }
+    };
+    for (const point of globe.points) {
+      const button = node("button","ghost-button",point.name + " · " + point.count + "场");
+      button.setAttribute("aria-pressed", String(point === selected));
+      button.onclick = () => {
+        selected = point;
+        [latitude,longitude] = point.location;
+        for (const el of places.children) el.setAttribute("aria-pressed",String(el === button));
+        move(0,0);
+      };
+      places.append(button);
+    }
+    paint();
+    rotate(spin);
+    explorer.addEventListener("close", () => cancelAnimationFrame(animation), {once:true});
+  }
+
+  function playerChart(list, {selected, peers}) {
+    const toolbar = node("div", "duel-tools");
+    const mode = node("button", "", "全场排行");
+    const versus = node("button", "", "双人对比");
+    const picker = node("button", "duel-picker");
+    picker.type = "button";
+    const options = node("div", "duel-options");
+    options.id = "duelOptions";
+    picker.setAttribute("aria-controls", options.id);
+    const grid = node("div", "duel-grid");
+    options.append(grid);
+    function expand(open) {
+      picker.setAttribute("aria-expanded", String(open));
+      options.inert = !open;
+      options.classList.toggle("open", open);
+    }
+    picker.onclick = () => expand(options.inert);
+    toolbar.onkeydown = options.onkeydown = event => {
+      if (event.key === "Escape" && !options.inert) {
+        event.preventDefault();
+        expand(false);
+        picker.focus();
+      }
+    };
+    const chart = node("div", "duel-chart");
+    chart.setAttribute("aria-live", "polite");
+    toolbar.append(mode, versus, picker);
+    list.append(toolbar, options, chart);
+    let metric = selected.ranks.find(m => m.key === "heroDamage") || selected.ranks[0];
+    let opponent = peers.find(p => p.team !== selected.team && p.fields["职责"] === selected.fields["职责"])
+      || peers.find(p => p !== selected);
+    const stat = (p, key) => p.ranks.find(m => m.key === key);
+    const label = p => p.team + " · " + p.playerName + " · " + p.fields["英雄"];
+    function playerBadge(player) {
+      const badge = heroBadge(player.fields["英雄"]);
+      badge.classList.add("duel-player");
+      badge.dataset.team = player.team;
+      badge.title = label(player);
+      badge.lastChild.replaceWith(node("span", "", player.playerName));
+      return badge;
+    }
+    function track(value, max, color) {
+      const bar = node("span", "duel-track");
+      const fill = node("i", "");
+      fill.style.width = (max ? 100 * value / max : 0) + "%";
+      fill.style.background = color;
+      bar.append(fill);
+      return bar;
+    }
+    function duelValue(item, other) {
+      const value = node("b", "", item?.value ?? "—");
+      if (!item || !other || item.rank >= other.rank) return value;
+      value.className = "duel-winner";
+      value.setAttribute("aria-label", item.value + "，本项胜出");
+      return value;
+    }
+    function outlineWinner(bar) {
+      bar.classList.add("duel-leading");
+      const ring = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      ring.setAttribute("aria-hidden", "true");
+      const line = document.createElementNS(ring.namespaceURI, "rect");
+      line.setAttribute("width", "100%");
+      line.setAttribute("height", "100%");
+      line.setAttribute("rx", "8");
+      line.setAttribute("pathLength", "100");
+      ring.append(line);
+      bar.append(ring);
+    }
+    function render(pair) {
+      mode.setAttribute("aria-pressed", String(!pair));
+      versus.setAttribute("aria-pressed", String(pair));
+      expand(false);
+      const current = pair ? opponent : metric;
+      const caption = pair ? label : m => m.label;
+      picker.replaceChildren(pair ? playerBadge(current) : caption(current));
+      picker.setAttribute("aria-label", (pair ? "对比玩家 " : "排行指标 ") + caption(current));
+      grid.replaceChildren();
+      grid.classList.toggle("players", pair);
+      for (const item of pair ? peers.filter(p => p !== selected) : selected.ranks) {
+        const choice = node("button", "", caption(item));
+        choice.type = "button";
+        if (pair) {
+          choice.replaceChildren(playerBadge(item));
+          choice.setAttribute("aria-label", label(item));
+        }
+        choice.setAttribute("aria-pressed", String(item === current));
+        choice.onclick = () => {
+          if (pair) opponent = item;
+          else metric = item;
+          render(pair);
+          picker.focus({preventScroll:true});
+          explorer.scrollTop = 0;
+        };
+        grid.append(choice);
+      }
+      chart.replaceChildren();
+      if (pair) {
+        const head = node("div", "duel-head");
+        head.append(playerBadge(selected), node("span", "", "VS"), playerBadge(opponent));
+        chart.append(head);
+        for (const a of selected.ranks) {
+          const b = stat(opponent, a.key);
+          const max = Math.max(a.raw, b?.raw || 0);
+          const row = node("div", "duel-pair");
+          row.append(duelValue(a, b), track(a.raw, max, "#1674db"),
+            node("span", "", a.label), track(b?.raw || 0, max, "#da5269"), duelValue(b, a));
+          if (row.firstElementChild.classList.contains("duel-winner")) outlineWinner(row.children[1]);
+          if (row.lastElementChild.classList.contains("duel-winner")) outlineWinner(row.children[3]);
+          chart.append(row);
+        }
+        return;
+      }
+      const rows = peers.map(p => ({p, m:stat(p, metric.key)})).filter(r => r.m)
+        .sort((a,b) => a.m.rank - b.m.rank);
+      const max = Math.max(...rows.map(r => r.m.raw));
+      const legend = node("div", "duel-legend");
+      legend.append(node("b", "", metric.label + " · " + (metric.tied ? "并列" : "") + "第 " + metric.rank + " 名"),
+        node("span", "", "● 我方"), node("span", "", "● 对方"));
+      chart.append(legend);
+      for (const {p,m} of rows) {
+        const row = node("button", "duel-row");
+        row.type = "button";
+        row.title = label(p);
+        const hero = playerBadge(p);
+        row.append(node("strong", "", m.rank), hero, track(m.raw, max, p.team === "我方" ? "#1674db" : "#da5269"),
+          node("b", "", m.value));
+        if (p === selected) {
+          row.setAttribute("aria-current", "true");
+          row.disabled = true;
+        } else {
+          row.title += " · 点击对比";
+          row.onclick = () => { opponent = p; render(true); picker.focus(); };
+        }
+        chart.append(row);
+      }
+    }
+    mode.onclick = () => render(false);
+    versus.onclick = () => render(true);
+    render(false);
+  }
+
   function explore(region, identity, source) {
     dismiss();
     const rows = region.matches || [];
@@ -1474,6 +1895,8 @@ function moduleDefaults(id) {
     byId("mapViewer").classList.toggle("hidden", !region.mapId);
     explorer.showModal();
     explorer.scrollTop = 0;
+    if (region.peers) return playerChart(list, region);
+    if (region.globe) return showGlobe(list, region.globe);
     if (region.mapId) {
       const message = byId("mapMessage");
       message.textContent = "正在读取地图…";
@@ -1508,6 +1931,7 @@ function moduleDefaults(id) {
 
   function closeMatch() {
     if (!returnTo) return;
+    dismiss();
     pending?.abort();
     const {button, scroll, top, left} = returnTo;
     returnTo = null;
@@ -1695,31 +2119,58 @@ function moduleDefaults(id) {
         personal: model?.heroes.length && interactiveHeroes(model.heroes),
       };
       function show(tab) {
+        dismiss();
         for (const el of matchTabs.children) el.setAttribute("aria-pressed", String(el.dataset.tab === tab));
         if (tab === "review") {
           matchContent.replaceChildren(data.fight ? node("p", "", "角斗领域暂不支持 AI 锐评") : review);
         } else if (!data[tab]) {
           matchContent.replaceChildren(node("p", "", "本场未返回个人英雄数据"));
         } else {
+          const tools = node("div", "report-tools");
+          const canvas = node("div", "report-scroll");
+          const sheet = node("div", "report-sheet");
           const image = new Image();
           image.alt = tab === "board" ? "双方单场战绩" : "个人英雄数据";
-          image.src = data[tab];
-          image.title = "点击放大或还原";
-          image.tabIndex = 0;
-          image.onclick = () => image.classList.toggle("expanded");
-          image.onkeydown = event => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              image.click();
+          image.onload = () => {
+            const regions = data.regions?.[tab] || [];
+            const players = regions.filter(r => r.ranks?.length);
+            for (const region of regions) {
+              const peers = region.ranks?.length ? players.filter(p => p.round === region.round) : null;
+              addRegion(sheet, image, peers ? {...region, peers, selected: region} : region, identity);
             }
           };
+          image.src = data[tab];
+          sheet.append(image);
+          canvas.append(sheet);
+          const zoom = node("button", "ghost-button", "放大");
+          zoom.type = "button";
+          zoom.onclick = () => {
+            dismiss();
+            const expanded = sheet.classList.toggle("expanded");
+            zoom.textContent = expanded ? "适应宽度" : "放大";
+            if (!expanded) canvas.scrollLeft = 0;
+          };
+          image.onclick = () => zoom.click();
+          const outline = node("button", "ghost-button", "交互区域");
+          outline.type = "button";
+          outline.setAttribute("aria-pressed", "false");
+          outline.onclick = () => outline.setAttribute("aria-pressed", String(sheet.classList.toggle("outline-regions")));
+          tools.append(outline, zoom);
           if (views[tab]) {
-            const original = node("details", "live-original");
-            original.append(node("summary", "", "查看战报原图"), image);
-            matchContent.replaceChildren(views[tab], original);
-          } else {
-            matchContent.replaceChildren(image);
+            const label = tab === "board" ? "数据对比" : "指标列表";
+            const toggle = node("button", "ghost-button", label);
+            toggle.type = "button";
+            toggle.onclick = () => {
+              dismiss();
+              const compare = !canvas.hidden;
+              canvas.hidden = zoom.hidden = outline.hidden = compare;
+              toggle.textContent = compare ? "返回战报" : label;
+              if (compare) matchContent.append(views[tab]);
+              else views[tab].remove();
+            };
+            tools.prepend(toggle);
           }
+          matchContent.replaceChildren(tools, canvas);
         }
       }
       matchTabs.onclick = event => {
@@ -1742,6 +2193,7 @@ function moduleDefaults(id) {
     lastPreview = null;
     moduleId = view.dataset.previewModule = heroes ? "dashen-hero-treemap" : rank ? "dashen-rank-history" : match ? "dashen-match" : daily ? "dashen-summary-today" : "dashen-profile";
     ranks?.configure(rank, moduleDefaults(moduleId));
+    if (!match && peerType.value === "sameplay_token") resetPeer();
     matchFilters.disabled = !match;
     matchFilters.classList.toggle("hidden", !match);
     displayModule(heroes ? "heroesNav" : rank ? "rankNav" : match ? "matchNav" : daily ? "todayNav" : "profileNav");
@@ -1818,7 +2270,7 @@ function moduleDefaults(id) {
   function positionTip() {
     if (!active) return;
     const rect = active.getBoundingClientRect();
-    const viewport = result.getBoundingClientRect();
+    const viewport = (active.closest(".report-scroll") || result).getBoundingClientRect();
     const top = document.querySelector(".sidebar").getBoundingClientRect();
     const edge = top.width >= innerWidth - 20 ? top.bottom + 6 : 8;
     const visible = rect.right > viewport.left && rect.left < viewport.right &&
@@ -1829,10 +2281,13 @@ function moduleDefaults(id) {
     const y = rect.bottom + tip.offsetHeight + 14 < innerHeight
       ? rect.bottom + 8 : rect.top - tip.offsetHeight - 8;
     tip.style.left = Math.max(8, Math.min(x, innerWidth - tip.offsetWidth - 8)) + "px";
-    tip.style.top = Math.max(edge, y) + "px";
+    const topY = y < edge ? rect.top - tip.offsetHeight / 2 : y;
+    tip.style.top = Math.max(edge, Math.min(topY, innerHeight - tip.offsetHeight - 8)) + "px";
   }
 
   function regionAction(region) {
+    if (region.peers) return "查看图表对比";
+    if (region.globe) return "旋转地球";
     if (region.metrics) return "按" + (region.selectedMetric || "指标") + "排序";
     if (region.mapId) return "查看地图";
     if (region.matches?.length) return "查看 " + region.matches.length + " 场对局";
@@ -1843,6 +2298,7 @@ function moduleDefaults(id) {
     if (pinned && pinned !== button) return;
     active = button;
     const action = regionAction(region);
+    tip.classList.toggle("perk-tip", !!region.perk);
     tip.replaceChildren(node("strong", "", region.title + (action ? " · 点击" + action : "")));
     for (const [key, value] of Object.entries(region.fields)) {
       const text = key === "开始时间" ? new Date(value * 1000).toLocaleString("zh-CN") : value;
@@ -1851,20 +2307,128 @@ function moduleDefaults(id) {
     positionTip();
   }
 
-  function addRegion(sheet, image, region, identity) {
-    const [x, y, w, h] = region.box;
-    const button = node("button", "sheet-region");
-    button.type = "button";
-    const matchId = region.fields["对局编号"];
-    const action = regionAction(region);
-    button.setAttribute("aria-label", region.title + (action ? "，" + action : ""));
-    if (region.mapId || region.matches?.length) button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-pressed", "false");
-    button.setAttribute("aria-describedby", "sheetTip");
-    Object.assign(button.style, {
+  function addHeroPanel(sheet, image, region) {
+    const {boards, ink, accent} = region.heroPanel;
+    // Older cached previews also contain name-only placeholders.
+    const rows = region.heroPanel.rows.filter(hero => hero.games > 0 || hero.seconds > 0);
+    const panel = node("section", "profile-roster");
+    panel.setAttribute("aria-label", region.title);
+    placeRegion(panel, image, region.box);
+    panel.style.setProperty("--roster-ink", ink.join(","));
+    panel.style.setProperty("--roster-accent", accent.join(","));
+    const tabs = node("div", "roster-tabs");
+    const list = node("div", "roster-scroll");
+    const gallery = new Map((window.__OVERSTATS_UI_BOOTSTRAP__?.matchGallery?.hero || [])
+      .map(hero => [hero.name, hero.image]));
+    const highest = Math.max(1, ...rows.map(hero => hero.seconds || 0));
+    const offsets = [0, 0];
+    let selected = 0;
+
+    function portrait(name) {
+      const icon = new Image();
+      icon.alt = "";
+      icon.loading = "lazy";
+      icon.draggable = false;
+      icon.className = "roster-portrait";
+      icon.onerror = () => icon.replaceWith(node("span", "roster-portrait", name.slice(0, 1)));
+      icon.src = gallery.get(name) || "/ui/heroes/" + encodeURIComponent(name);
+      return icon;
+    }
+
+    function timeLabel(seconds) {
+      const minutes = Math.floor(seconds / 60);
+      if (!minutes) return seconds ? seconds + "秒" : "0分";
+      return minutes < 60 ? minutes + "分" : Math.floor(minutes / 60) + "时" + minutes % 60 + "分";
+    }
+
+    function heroRow(hero) {
+      const button = node("button", "roster-row");
+      const ranks = boards.filter(item => item.name === hero.name);
+      const fields = {};
+      button.append(portrait(hero.name), node("b", "roster-name", hero.name));
+      button.style.setProperty("--hero-color", hero.color.join(","));
+      button.style.setProperty("--usage", 100 * hero.seconds / highest + "%");
+      fields["英雄等级"] = hero.level || "—";
+      fields["使用时长"] = timeLabel(hero.seconds);
+      if (hero.games) {
+        fields["场均使用时长"] = timeLabel(Math.round(hero.seconds / hero.games));
+        fields["胜场"] = hero.wins + " / " + hero.games;
+        fields["胜率"] = hero.rate + "%";
+      }
+      const tier = node("span", "roster-tier");
+      if (hero.tier && hero.division) {
+        const icon = new Image();
+        icon.alt = "段位";
+        icon.src = "/ui/ranks/" + hero.tier + ".png";
+        icon.onerror = () => icon.remove();
+        tier.append(icon, String(hero.division));
+      }
+      button.append(node("span", "", hero.level ? hero.level + "级" : "—"),
+        node("span", "", hero.games + "场"), node("span", "", hero.games ? hero.rate + "%" : "—"),
+        tier, node("b", "roster-time", fields["使用时长"]));
+      if (ranks.length) {
+        fields["地区排名"] = ranks.map(r => r.queue + " " + r.province + " #" + r.rank).join(" · ");
+        button.querySelector(".roster-name").append(node("small", "", "#" + ranks[0].rank));
+      }
+      bindRegion(button, {title:hero.name, fields});
+      return button;
+    }
+
+    function rankRow(entry) {
+      const button = node("button", "roster-row roster-rank");
+      button.append(portrait(entry.name), node("b", "roster-name", entry.name),
+        node("span", "", entry.queue), node("span", "", entry.province || "—"),
+        node("b", "roster-place", "#" + entry.rank));
+      bindRegion(button, {title:entry.name, fields:{"队列":entry.queue, "地区":entry.province || "—", "排名":entry.rank}});
+      return button;
+    }
+
+    function show(index) {
+      dismiss();
+      offsets[selected] = list.scrollTop;
+      selected = index;
+      Array.from(tabs.children).forEach((btn, i) => btn.setAttribute("aria-pressed", String(i === index)));
+      const items = index ? boards : rows;
+      list.replaceChildren(...items.map(index ? rankRow : heroRow));
+      if (!items.length) list.append(node("p", "roster-empty", index ? "本赛季暂无地区排名" : "暂无英雄数据"));
+      list.scrollTop = offsets[index];
+    }
+
+    ["已出场 " + rows.length, "地区榜 " + boards.length].forEach((label, i) => {
+      const tab = node("button", "", label);
+      tab.type = "button";
+      tab.onclick = () => show(i);
+      tabs.append(tab);
+    });
+    list.onscroll = () => { if (active && list.contains(active)) dismiss(); };
+    panel.append(tabs, list);
+    sheet.append(panel);
+    show(0);
+  }
+
+  function placeRegion(element, image, [x, y, w, h]) {
+    Object.assign(element.style, {
       left: x / image.naturalWidth * 100 + "%", width: w / image.naturalWidth * 100 + "%",
       top: y / image.naturalHeight * 100 + "%", height: h / image.naturalHeight * 100 + "%",
     });
+  }
+
+  function addRegion(sheet, image, region, identity) {
+    if (region.heroPanel) return addHeroPanel(sheet, image, region);
+    const button = node("button", "sheet-region");
+    placeRegion(button, image, region.box);
+    bindRegion(button, region, identity);
+    sheet.append(button);
+  }
+
+  function bindRegion(button, region, identity) {
+    button.type = "button";
+    const matchId = region.fields["对局编号"];
+    const action = regionAction(region);
+    if (action || !button.textContent) button.setAttribute("aria-label", region.title + (action ? "，" + action : ""));
+    if (region.peers || region.globe || region.mapId || region.matches?.length) button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-describedby", "sheetTip");
     button.onpointerenter = event => {
       if (event.pointerType !== "touch") reveal(button, region);
     };
@@ -1878,7 +2442,7 @@ function moduleDefaults(id) {
       if (!pinned && active === button) dismiss();
     };
     button.onclick = () => {
-      if (region.mapId || region.matches?.length) return explore(region, identity, button);
+      if (region.peers || region.globe || region.mapId || region.matches?.length) return explore(region, identity, button);
       if (matchId) return openMatch(identity, String(matchId), button);
       const toggle = pinned === button;
       dismiss();
@@ -1887,7 +2451,6 @@ function moduleDefaults(id) {
       button.setAttribute("aria-pressed", "true");
       reveal(button, region);
     };
-    sheet.append(button);
   }
 
   function scale(next) {
@@ -1911,7 +2474,7 @@ function moduleDefaults(id) {
     if (event.key === "Escape") dismiss();
   });
   document.addEventListener("pointerdown", event => {
-    if (!event.target.closest(".sheet-region, .sheet-controls")) dismiss();
+    if (!event.target.closest(".sheet-region, .sheet-controls, .roster-row")) dismiss();
   });
 
   function showProgress(request, cached) {
@@ -2035,6 +2598,9 @@ function moduleDefaults(id) {
       status.textContent = isSummary() && !hasMetrics
         ? (cached ? "请重新查询总结，启用总体数据排序和进度条。"
           : "服务未返回单场统计，请重启网页服务并刷新页面后重新查询。") : "";
+      if (moduleId === "dashen-profile" && !data.regions.some(region => region.heroPanel)) {
+        status.textContent = cached ? "请重新查询玩家资料，查看出场英雄和地区榜。" : "请重启网页服务后重新查询，查看出场英雄和地区榜。";
+      }
       scale(result.clientWidth ? Math.min(5, Math.max(1, 1100 / result.clientWidth)) : 1);
     } catch (error) {
       if (!request.signal.aborted) status.textContent = error.message;

@@ -373,6 +373,16 @@ class DashenMatchRequests:
     def __init__(self, api_client: Optional[DashenAPIClient] = None) -> None:
         self.api_client = api_client or dashen_api_client
 
+    async def preview_page(self, query: DashenMatchQuery, page: int):
+        # Merge the mode queues before slicing, with one lookahead row for the next button.
+        filters = resolve_match_filters(query.filters)
+        sort_key = filters.pop("_sort", "")
+        modes = filters.pop("_game_modes", ())
+        seasons = get_recent_dashen_seasons(include_previous=query.include_previous_season)
+        stop = page * query.target_count
+        rows = await self._search_matches(query, seasons, stop + 1, filters, modes, sort_key)
+        return rows[stop-query.target_count:stop], len(rows) > stop
+
     async def list_recent_matches(self, query: DashenMatchQuery) -> List[Dict[str, Any]]:
         filters = resolve_match_filters(query.filters)
         sort_key = filters.pop("_sort", "")

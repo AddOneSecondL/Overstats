@@ -48,26 +48,34 @@ window.createHeroCloud = function(form, result, localHeaders) {
     return img;
   }
 
-  // Split along the longer axis at the closest cumulative half of play time.
-  function layout(rows, x, y, width, height) {
+  // Reserve enough space on both axes, including when one hero dominates.
+  function layout(rows, x, y, width, height, side) {
     if (rows.length === 1) {
       Object.assign(rows[0].tile.style, {left:x+"px", top:y+"px", width:width+"px", height:height+"px"});
       return;
     }
-    const sum = rows.reduce((n,r) => n + r.hero.game_time_sec, 0);
-    let cut = 1, left = rows[0].hero.game_time_sec;
-    while (cut < rows.length-1) {
-      const next = left + rows[cut].hero.game_time_sec;
-      if (Math.abs(sum/2-next) >= Math.abs(sum/2-left)) break;
-      left = next;
-      cut++;
-    }
     const vertical = width >= height;
-    const w = vertical ? width*left/sum : width;
-    const h = vertical ? height : height*left/sum;
-    layout(rows.slice(0,cut),x,y,w,h);
-    layout(rows.slice(cut),vertical ? x+w : x,vertical ? y : y+h,
-      vertical ? width-w : width,vertical ? height : height-h);
+    const length = vertical ? width : height;
+    const across = Math.floor((vertical ? height : width) / side);
+    const total = rows.reduce((sum, row) => sum + row.area, 0);
+    let left = 0, best = Infinity, cut, split;
+    for (let i = 1; i < rows.length; i++) {
+      left += rows[i-1].area;
+      const min = Math.ceil(i / across) * side;
+      const max = length - Math.ceil((rows.length-i) / across) * side;
+      if (min > max) continue;
+      const ideal = length * left / total;
+      const size = Math.min(max, Math.max(min, Math.round(ideal)));
+      const cost = Math.abs(size - ideal) + Math.abs(size - length/2) * 0.25;
+      if (cost < best) {
+        best = cost;
+        cut = i;
+        split = size;
+      }
+    }
+    const dx = vertical ? split : 0, dy = vertical ? 0 : split;
+    layout(rows.slice(0,cut),x,y,dx || width,dy || height,side);
+    layout(rows.slice(cut),x+dx,y+dy,width-dx,height-dy,side);
   }
 
   function render(data) {
@@ -81,7 +89,7 @@ window.createHeroCloud = function(form, result, localHeaders) {
     const filters = el("div","hc-filters");
     const stats = el("span","hc-stats");
     const legend = el("div","hc-legend");
-    legend.append(el("span","","面积代表游玩时长"),el("span","hc-low","胜率低于 50%"),el("span","hc-mid","50%"),el("span","hc-high","高于 50%"));
+    legend.append(el("span","","按时长分配面积，小色块已放大"),el("span","hc-low","胜率低于 50%"),el("span","hc-mid","50%"),el("span","hc-high","高于 50%"));
     const board = el("div","hc-board");
     const info = el("section","hc-info");
     const select = el("select","");
@@ -93,7 +101,23 @@ window.createHeroCloud = function(form, result, localHeaders) {
     result.replaceChildren(root);
     let rows = [];
     function resize() {
-      if (rows.length && board.clientWidth) layout(rows,0,0,board.clientWidth,board.clientHeight);
+      const width = board.clientWidth;
+      if (!rows.length || !width) return;
+      const side = Math.min(width, width < 600 ? 56 : 72);
+      const columns = Math.floor(width / side);
+      const minHeight = Math.ceil(rows.length * 1.4 / columns) * side;
+      board.style.minHeight = minHeight + "px";
+      const height = board.clientHeight;
+      // Assign the minimum to the smallest heroes first. Keep real times untouched.
+      let available = width * height;
+      let seconds = rows.reduce((n,r) => n + r.hero.game_time_sec, 0);
+      for (let i = rows.length-1; i >= 0; i--) {
+        const row = rows[i];
+        row.area = Math.max(side * side, available * row.hero.game_time_sec / seconds);
+        available -= row.area;
+        seconds -= row.hero.game_time_sec;
+      }
+      layout(rows,0,0,width,height,side);
     }
     const observer = new ResizeObserver(resize);
     observer.observe(board);

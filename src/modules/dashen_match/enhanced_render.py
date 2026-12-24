@@ -64,6 +64,7 @@ from .render import (
     _paste_perk_icon,
     _perk_guid_candidates,
     _perk_lookup,
+    _perk_region,
     _resize_image,
     _resolve_player_hero,
     _role_label,
@@ -521,6 +522,7 @@ def render_player_hero_detail(
     player_detail: dict[str, Any],
     *,
     match_game_time_sec: Any = None,
+    regions: list | None = None,
 ) -> RenderedImage:
     from PIL import Image, ImageDraw
 
@@ -604,10 +606,19 @@ def render_player_hero_detail(
             time_line = f"{int(hero_time // 60):02d}:{int(hero_time % 60):02d}"
         draw.text((hero_text_x, box[1] + 48), time_line, font=_font_num_display(15), fill=(186, 196, 212, 255))
 
+        if regions is not None:
+            compared = [r for r in stat_rows if r["avg_ratio"] is not None]
+            better = sum(r["avg_ratio"] < 1 if r["lower_is_better"] else r["avg_ratio"] > 1 for r in compared)
+            fields = {"出场时间": time_line, "统计项": len(stat_rows)}
+            if compared:
+                fields["优于均值"] = f"{better} / {len(compared)}"
+            regions.append({"box": [box[0], y, box[2] - box[0], 78], "title": hero_name, "fields": fields})
+
         perks = _extract_player_perks(hero)
         for perk_index, perk in enumerate(list(perks or [])[:2]):
             px = box[2] - 124 + perk_index * 48
             py = box[1] + 18
+            _perk_region(regions, [px, py, 42, 42], perk_lookup, perk)
             draw.rounded_rectangle((px, py, px + 42, py + 42), radius=10, fill=(240, 244, 250, 255))
             if not _paste_perk_icon(image, _perk_icon_url(perk_lookup, perk), (px + 6, py + 6), 30):
                 # Icon not cached: an empty slot reads better than a blank white tile.
@@ -628,6 +639,14 @@ def render_player_hero_detail(
             value_color = HIGHLIGHT_COLORS.get(row["band"], (246, 248, 255, 255))
             has_avg = row["avg_text"] not in {"", "-"}
             ratio = row.get("avg_ratio") if has_avg else None
+            if regions is not None:
+                fields = {"本场": row["value_text"]}
+                if has_avg:
+                    fields["参考均值"] = row["avg_text"]
+                if ratio is not None:
+                    fields["相对均值"] = f"{(ratio - 1) * 100:+.1f}%"
+                regions.append({"box": [row_x, row_y, column_w, stat_tile_h],
+                                "title": f"{hero_name} · {row['label']}", "fields": fields})
             value_right = row_x + column_w - 14
             delta_right = value_right - stat_value_w - 10
             bar_right = delta_right - stat_delta_w - 10

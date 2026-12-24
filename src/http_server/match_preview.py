@@ -9,7 +9,8 @@ from ..modules.errors import ModuleError
 from ..modules.dashen_match import DashenMatchQuery
 from ..modules.dashen_match import service as matches
 from ..modules.dashen_match.render import (
-    _format_duration, _role_label, _sort_players,
+    _format_duration, _role_label, _sort_players, _rank_label, _role_type, _find_map,
+    MATCH_LIST_STAT_KEYS, MATCH_LIST_MAX_FLAGS, _match_list_baselines, _match_stat_number,
     _extract_match_detail_data, _load_ow_config, _mode_label, _resolve_player_hero,
 )
 from ..modules.dashen_match.enhanced_render import GAME_TIME_GUID, _hero_stat_rows, _match_stat
@@ -17,11 +18,19 @@ from ..modules.preview_progress import report
 
 
 def _row(match, config):
+    hero = _resolve_player_hero(config, match)
+    map_info = _find_map(config, match.get("mapGuid") or match.get("mapId"))
+    rank = match.get("rankInfo") or match.get("rank_info")
+    kind = "fight" if "fight" in str(match.get("gameMode")).lower() else "normal"
     return {
+        "stats": {key: _match_stat_number(match, key) for key in MATCH_LIST_STAT_KEYS},
+        "best": [key for key, flag in MATCH_LIST_MAX_FLAGS.items() if match.get(flag) is True],
+        "role": _role_type(match, hero), "mapMode": map_info.get("mode") or "",
+        "rank": _rank_label(rank, mode=kind) if rank else "",
         "id": str(match.get("matchId") or ""),
         "map": matches.map_name_for_match(match),
         "mode": _mode_label(match)[0],
-        "hero": _resolve_player_hero(config, match).get("name") or "",
+        "hero": hero.get("name") or "",
         "time": match.get("beginTs"),
         "result": {"1": "胜利", "0": "平局", "-1": "失败", "2": "失败"}.get(str(match.get("matchRet")), "—"),
     }
@@ -135,22 +144,32 @@ async def _load_match(body, *, client, role, name):
     if not match_id:
         report("正在获取近期对局", 4)
         limit = body.get("limit", 20)
+        page = body.get("page", 1)
         filters = body.get("filters", {})
-        if (type(limit) is not int or not 1 <= limit <= 20 or not isinstance(filters, dict)
-                or set(filters) - {"map", "hero", "role", "mode", "map_mode", "sort", "result"}
+        if (type(page) is not int or page < 1 or type(limit) is not int or not 1 <= limit <= 20 or not isinstance(filters, dict)
+                or set(filters) - {"map", "hero", "role", "mode", "map_mode", "sort", "result", "sameplay", "sameplay_token"}
                 or filters.get("result", "") not in ("", "胜利", "失败", "平局")
                 or not all(isinstance(v, str) and len(v) <= 256 for v in filters.values())):
             return {"ok": False, "message": "请检查对局默认参数"}
         filters = dict(filters)
+        peer_id = filters.pop("sameplay", "").strip().replace("＃", "#")
+        peer_token = filters.pop("sameplay_token", "").strip()
+        if peer_id and peer_token:
+            return {"ok": False, "message": "同玩玩家只需填写一种查询方式"}
         outcome = filters.pop("result", "")
         if outcome:
             filters["_result"] = outcome
         query = replace(query, target_count=limit, filters=filters,
                         include_fight=body.get("include_fight", True) is True,
                         include_previous_season=body.get("include_previous_season", True) is True)
-        rows = await module.requests.list_recent_matches(query)
+        if peer_id or peer_token:
+            from .sameplay_preview import shared_page
+            rows, more = await shared_page(module.requests, query, role, name, peer_id, peer_token, page)
+        else:
+            rows, more = await module.requests.preview_page(query, page)
         config = _load_ow_config()
-        return {"ok": True, "rows": [_row(m, config) for m in rows[:limit] if m.get("matchId")]}
+        return {"ok": True, "page": page, "more": more, "baselines": _match_list_baselines(rows),
+                "rows": [_row(m, config) for m in rows if m.get("matchId")]}
 
     report("正在获取单场对局", 3)
     detail = await module._get_match_detail_direct(query.customer_token, match_id)
@@ -180,15 +199,21 @@ async def _load_match(body, *, client, role, name):
             return {"ok": False, "message": "锐评暂不可用，请检查服务端 AI 配置或稍后重试"}
         return {"ok": True, "sections": parts}
 
+    from ..client.apiclient import dashen_api_client
+    recorder = dashen_api_client.match_detail_recorder
+    if recorder and heroes and detail.match_kind == "normal":
+        await recorder.flush()
+
     def render():
-        board = matches.render_match_detail(root, source_match=root, **identity)
+        regions = {"board": [], "personal": []}
+        board = matches.render_match_detail(root, source_match=root, regions=regions["board"], **identity)
         player = matches.render_player_hero_detail(
             focus.get("name") or name or "本场玩家", personal,
-            match_game_time_sec=root.get("gameTimeSec"),
+            match_game_time_sec=root.get("gameTimeSec"), regions=regions["personal"],
         ) if heroes else None
         ai_ready = bool(str(getattr(matches.app_config, "ANALYSIS_BASE_URL", "") or "").strip()
                         and matches._sanitize_api_key(getattr(matches.app_config, "ANALYSIS_API_KEY", "")))
-        return {"ok": True, "interactive": _interactive_match(root, focus, personal),
+        return {"ok": True, "regions": regions, "interactive": _interactive_match(root, focus, personal),
                 "board": _image(board), "personal": _image(player) if player else None,
                 "ai_ready": ai_ready, "scores": matches.calculate_match_scores(root),
                 "fight": detail.match_kind == "fight", "map": matches.map_name_for_match(root),

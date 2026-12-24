@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 from ..map_modes import draw_map_mode_icon
 
@@ -250,6 +251,59 @@ def _draw_title_with_risk_statuses(
         draw.text((cursor_x, y), trailing, fill=fill, font=font)
 
 
+def _player_ranks(player, participants):
+    ranks = []
+    for key, label in (("kill", "消灭"), ("assist", "助攻"), ("death", "阵亡 ↓"),
+                       ("heroDamage", "伤害"), ("cure", "治疗"), ("resistDamage", "抵挡"),
+                       ("finalHit", "最后一击"), ("soloKills", "单独消灭"),
+                       ("damageTaken", "承受伤害"), ("healingTaken", "受到治疗"),
+                       ("targetCompetingTime", "目标争夺"), ("endWorth", "资金")):
+        values = []
+        current = None
+        for peer in participants:
+            raw = peer.get(key)
+            if key == "finalHit" and raw in (None, ""):
+                raw = peer.get("finalBlows")
+            try:
+                value = int(float(raw))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            values.append(value)
+            if peer is player:
+                current = value
+        if current is None or len(values) < 2:
+            continue
+        rank = 1 + sum((v < current if key == "death" else v > current) for v in values)
+        ranks.append({"key": key, "raw": current, "label": label, "rank": rank, "count": len(values),
+                      "tied": values.count(current) > 1,
+                      "value": _format_duration(current) if key == "targetCompetingTime" else _fmt_num(current)})
+    return ranks
+
+
+def _player_region(regions, box, player, config, side, seconds, participants):
+    hero = _resolve_player_hero(config, player)
+    name = str(player.get("name") or player.get("battletag") or "匿名玩家").split("#")[0]
+    fields = {"英雄": hero.get("name") or "—", "职责": _role_label(player, hero) or "—"}
+    for key, label in (("finalHit", "最后一击"), ("soloKills", "单独消灭"), ("damageTaken", "承受伤害"),
+                       ("healingTaken", "受到治疗"), ("endWorth", "资金")):
+        value = player.get(key)
+        if key == "finalHit" and value is None:
+            value = player.get("finalBlows")
+        if value is not None:
+            fields[label] = _fmt_num(value)
+    if player.get("targetCompetingTime") is not None:
+        fields["目标争夺"] = _format_duration(player["targetCompetingTime"])
+    duration = _safe_int(seconds)
+    if duration > 0:
+        for key, label in (("heroDamage", "伤害"), ("cure", "治疗"), ("resistDamage", "抵挡")):
+            value = _safe_int(player.get(key))
+            if value > 0:
+                fields["每10分钟" + label] = f"{value * 600 / duration:,.0f}"
+    regions.append({"box": box, "title": f"{side} · {name}", "fields": fields,
+                    "playerName": name, "team": side.split(" · ")[-1], "round": side.rpartition(" · ")[0],
+                    "ranks": _player_ranks(player, participants)})
+
+
 def render_match_detail(
     detail_payload: Dict[str, Any],
     *,
@@ -258,6 +312,7 @@ def render_match_detail(
     query_full_id: str = "",
     query_bnet_id: str = "",
     query_customer_token: str = "",
+    regions: list | None = None,
 ) -> RenderedImage:
     try:
         from PIL import Image, ImageDraw
@@ -271,7 +326,7 @@ def render_match_detail(
         return _render_fight_match_detail(
             data,
             config,
-            title=title,
+            regions=regions, title=title,
             source_match=source_match,
             query_full_id=query_full_id,
             query_bnet_id=query_bnet_id,
@@ -281,7 +336,7 @@ def render_match_detail(
     return _render_scoreboard_match_detail(
         data,
         config,
-        title=title,
+        regions=regions, title=title,
         source_match=source_match,
         query_full_id=query_full_id,
         query_bnet_id=query_bnet_id,
@@ -298,6 +353,7 @@ def _render_scoreboard_match_detail(
     query_full_id: str = "",
     query_bnet_id: str = "",
     query_customer_token: str = "",
+    regions: list | None = None,
 ) -> RenderedImage:
     from PIL import Image, ImageDraw
 
@@ -356,6 +412,15 @@ def _render_scoreboard_match_detail(
     _draw_labeled_value(draw, 1165, 650, "· GAME MODE: ", str(mode_label), font_meta, font_mode_value, fill="white")
     _draw_labeled_value(draw, 1165, 690, "· GAME LENGTH: ", _format_duration(game_time_sec), font_meta, font_num_display, fill="white")
     _draw_ban_heroes(img, draw, data, config)
+    if regions is not None:
+        regions.append({"box": [1125, 0, 700, 440], "title": map_name, "mapId": str(map_guid or ""),
+                        "fields": {"玩法": map_info.get("mode") or "—", "模式": mode_label,
+                                   "比分": f"{team_score} : {opponent_score}", "时长": _format_duration(game_time_sec)}})
+        totals = {}
+        for key, label in (("heroDamage", "伤害"), ("cure", "治疗"), ("resistDamage", "抵挡")):
+            values = [sum(_safe_int(p.get(key)) for p in team) for team in (teammate_list, enemy_list)]
+            totals[label] = f"{values[0]:,} / {values[1]:,}"
+        regions.append({"box": [1125, 440, 700, 290], "title": "我方 / 对方", "fields": totals})
 
     teammates = _sort_players(teammate_list, config)
     enemies = _sort_players(enemy_list, config)
@@ -366,6 +431,13 @@ def _render_scoreboard_match_detail(
     }
     teammate_parties = _process_friend_list(teammate_list)
     enemy_parties = _process_friend_list(enemy_list)
+    if regions is not None:
+        for team, top, height, side in ((teammates, SCOREBOARD_TEAM_TOP, team_h, "我方"),
+                                         (enemies, enemy_top, enemy_h, "对方")):
+            for index, player in enumerate(team):
+                step = height / len(team)
+                _player_region(regions, [0, top + index * step, SCOREBOARD_LEFT_W, step],
+                               player, config, side, game_time_sec, teammates + enemies)
     _prepare_scoreboard_section_lines(img, draw, len(teammates), SCOREBOARD_TEAM_TOP, team_h)
     _prepare_scoreboard_section_lines(img, draw, len(enemies), enemy_top, enemy_h)
     _draw_scoreboard_players(
@@ -378,6 +450,7 @@ def _render_scoreboard_match_detail(
         False,
         party_list=teammate_parties,
         lobby_names=lobby_names,
+        regions=regions,
         query_full_id=query_full_id,
         query_bnet_id=query_bnet_id,
         query_customer_token=query_customer_token,
@@ -392,6 +465,7 @@ def _render_scoreboard_match_detail(
         True,
         party_list=enemy_parties,
         lobby_names=lobby_names,
+        regions=regions,
         query_full_id=query_full_id,
         query_bnet_id=query_bnet_id,
         query_customer_token=query_customer_token,
@@ -685,6 +759,7 @@ def _render_fight_match_detail(
     query_full_id: str = "",
     query_bnet_id: str = "",
     query_customer_token: str = "",
+    regions: list | None = None,
 ) -> RenderedImage:
     from PIL import Image, ImageDraw
 
@@ -754,6 +829,10 @@ def _render_fight_match_detail(
                 draw.text((left_w + 28, sep_y + (team_separator_h - 4) // 2), "ALLY  VS  ENEMY", font=font_en, fill=(245, 247, 250, 255), anchor="lm")
                 row_y += team_separator_h
             team_color = (76, 211, 128, 255) if player_index < len(allies) else (225, 92, 96, 255)
+            if regions is not None:
+                side = "我方" if player_index < len(allies) else "对方"
+                _player_region(regions, [left_w, row_y, image_w - left_w - 24, row_h],
+                               player, config, f"第 {idx} 回合 · {side}", round_data.get("gameTimeSec"), allies + enemies)
             _draw_fight_player_row(
                 draw,
                 img,
@@ -1021,6 +1100,7 @@ def _draw_scoreboard_players(
     query_bnet_id: str,
     query_customer_token: str = "",
     lobby_names: Dict[str, str] | None = None,
+    regions: list | None = None,
 ) -> None:
     if not players:
         return
@@ -1129,7 +1209,7 @@ def _draw_scoreboard_players(
             inline = []
         extra_lines = wrap_endorse_tags(endorser_names[len(inline):], 140 + (0 if inline else endorse_badge_w + 4), tags_right)
         name_frac, num_frac, line_fracs, name_size = ENDORSE_ROW_LAYOUTS[min(len(extra_lines), 2)]
-        _draw_perks(draw, img, config, perks, y, row_h)
+        _draw_perks(draw, img, config, perks, y, row_h, regions)
         name_y = y + row_h * name_frac
         num_y = y + row_h * num_frac
 
@@ -1754,7 +1834,23 @@ def _paste_perk_icon(img: Any, url: Any, pos: tuple[int, int], icon_width: int) 
         return False
 
 
-def _draw_perks(draw: Any, img: Any, config: Dict[str, Any], perks: Sequence[Dict[str, Any]], y: float, row_h: float) -> None:
+def _perk_region(regions, box, lookup, perk):
+    if regions is None:
+        return
+    info = next((lookup[k] for k in _perk_guid_candidates(perk) if k in lookup), {})
+    if not info and isinstance(perk, dict):
+        info = perk
+
+    def plain(text):
+        return html.unescape(re.sub(r"<[^>]*>", "", str(text))).strip()
+
+    parts = re.split(r"<br\s*/?>|\n", str(info.get("name") or ""), flags=re.I)
+    title = plain(parts[0]) or "未知威能"
+    desc = info.get("description") or info.get("desc") or " ".join(parts[1:])
+    regions.append({"box": box, "title": title, "fields": {"效果": plain(desc) or "暂无描述"}, "perk": True})
+
+
+def _draw_perks(draw: Any, img: Any, config: Dict[str, Any], perks: Sequence[Dict[str, Any]], y: float, row_h: float, regions=None) -> None:
     if not perks:
         return
     bg_path = RESOURCE_DIR / "perk_bg.png"
@@ -1766,6 +1862,7 @@ def _draw_perks(draw: Any, img: Any, config: Dict[str, Any], perks: Sequence[Dic
         size = max(int(62 * row_h / 82), 18)
         x = int(320 + idx * (size + 4))
         py = int(y + (row_h - size) / 2)
+        _perk_region(regions, [x, py, size, size], perk_lookup, perk)
         if bg_path.exists():
             try:
                 from PIL import Image

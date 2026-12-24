@@ -1,5 +1,5 @@
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
-from .world_route import draw_route, itinerary
+from .world_route import draw_route, globe_data, itinerary
 from .rank_histogram import draw_rank_histogram, rank_distribution_counts
 from .season_panels import (
     build_season_data, draw_rank_panel, draw_season_heroes, draw_season_panel, mode_label, rank_panel_height, season_chip,
@@ -4572,6 +4572,8 @@ def _draw_hero_popularity(canvas, draw, x, y, width, rows):
     half_bar = min(13, int((pitch - 5) / 2))
     base = y + 112
     draw.line((x, base, x + width, base), fill=C.STROKE)
+    total = sum(count for _, count in rows) if preview_regions.get() is not None else 0
+    rank = 1
     for index, (hero, count) in enumerate(rows[:POPULARITY_COLUMNS]):
         cx = round(start + index * pitch)
         color = _hero_ring_color(_role_label(hero))
@@ -4582,6 +4584,18 @@ def _draw_hero_popularity(canvas, draw, x, y, width, rows):
         name = _hero_name(hero)
         if name == "Unknown Hero":
             name = "未知英雄"
+        if total:
+            if index and count != rows[index - 1][1]:
+                rank = index + 1
+            left = max(x, round(start + (index - .5) * pitch))
+            right = min(x + width, round(start + (index + .5) * pitch))
+            bottom = base + (42 if columns > POPULARITY_LABEL_LIMIT else 62)
+            _preview_region((left, y + 34, right, bottom), name, {
+                "职责": _role_cn(hero),
+                "热度排名": f"第 {rank} 名",
+                "双方出场人次": f"{count} / {total}",
+                "人次占比": _fmt_pct(count, total),
+            })
         if portrait is not None:
             _paste_hero_icon(canvas, draw, _cover_fit(portrait, (32, 32)), cx - 16, base + 7, 32)
         else:
@@ -5225,8 +5239,12 @@ async def _render_period_image(
         draw.text((count_x, center_y), f'{data["total"]}场', font=_load_font(15), fill=C.TEXT, anchor="rm")
         draw.text((rate_x, center_y), _fmt_pct(data["wins"], data["total"]), font=_load_font(15, bold=True), fill=_summary_winrate_color(data["total"], data["wins"]), anchor="rm")
     if route_h:
-        draw_route(canvas, left_inner, map_y1 + card_head + map_lines * map_pitch,
-                   inner_w, stops, C, _load_font(38, bold=True))
+        route_y = map_y1 + card_head + map_lines * map_pitch
+        draw_route(canvas, left_inner, route_y, inner_w, stops, C, _load_font(38, bold=True))
+        route = _preview_region((left_inner, route_y, left_inner + inner_w, route_y + route_h),
+                                "地图足迹", {"地图数": len(set(stops) - {None})})
+        if route is not None:
+            route["globe"] = globe_data(stops)
     _render_step("MAP_CARD_DONE", extra=f"map_rows={len(map_rows)}")
 
     _card(draw, (right_x, team_y1, page_right - 1, team_y1 + team_card_h - 1), "组队")

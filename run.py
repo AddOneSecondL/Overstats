@@ -47,7 +47,7 @@ def main() -> None:
     config = loader.get_api_config()
     if web:
         from dataclasses import replace
-        config = replace(config, host="127.0.0.1", enable_database_write=False)
+        config = replace(config, host="127.0.0.1")
     server = create_server(config, web=web)
     logging.getLogger("overstats").info(
         f"Serving on http://{config.host}:{config.port} "

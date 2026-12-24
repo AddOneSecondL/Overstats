@@ -31,11 +31,11 @@ def _read_binary_asset(name: str) -> bytes:
 
 
 @lru_cache(maxsize=200)
-def _thumbnail(path, modified, hero):
+def _thumbnail(path, modified, hero, banner=False):
     from PIL import Image, ImageOps
     with Image.open(path) as source:
         image = ImageOps.contain(source.convert("RGBA"), (112, 112)) if hero else ImageOps.fit(
-            source.convert("RGB"), (320, 160))
+            source.convert("RGB"), (1280, 180) if banner else (320, 160))
         data = BytesIO()
         image.save(data, "PNG" if hero else "JPEG", quality=84)
         return data.getvalue()
@@ -95,13 +95,14 @@ def resolve_http_ui_asset(path: str) -> Optional[HTTPUIAssetResponse]:
         if asset and asset.suffix.lower() in types:
             return HTTPUIAssetResponse(HTTPStatus.OK, types[asset.suffix.lower()], asset.read_bytes())
         return None
-    if normalized.startswith("/ui/thumb/"):
-        asset = images.get(normalized)
+    if normalized.startswith(("/ui/thumb/", "/ui/banner/map/")):
+        banner = normalized.startswith("/ui/banner/map/")
+        asset = images.get(normalized.replace("/ui/banner/map/", "/ui/thumb/map/"))
         if asset:
             hero = normalized.startswith("/ui/thumb/hero/")
             try:
                 return HTTPUIAssetResponse(HTTPStatus.OK, "image/png" if hero else "image/jpeg",
-                                           _thumbnail(asset, asset.stat().st_mtime_ns, hero))
+                                           _thumbnail(asset, asset.stat().st_mtime_ns, hero, banner))
             except (OSError, ValueError):
                 return None
         return None
@@ -120,6 +121,12 @@ def resolve_http_ui_asset(path: str) -> Optional[HTTPUIAssetResponse]:
         return HTTPUIAssetResponse(HTTPStatus.OK, mime + "; charset=utf-8", _read_binary_asset(normalized[4:]))
     if normalized.startswith("/ui/ranks/"):
         name = normalized[len("/ui/ranks/"):]
+        if name in {f"{i}_pure.png" for i in range(1, 10)} | {f"f{i}_pure.png" for i in range(1, 8)}:
+            icon = ASSET_DIR.parents[2] / "res" / "rank_flat" / name
+            if icon.is_file():
+                return HTTPUIAssetResponse(HTTPStatus.OK, "image/png",
+                                           _thumbnail(icon, icon.stat().st_mtime_ns, True))
+            return None
         if name not in {f"{i}.png" for i in range(1, 10)} | {f"c{i}.png" for i in range(1, 8)}:
             return None
         icon = ASSET_DIR.parents[2] / "res" / "rank_flat" / name

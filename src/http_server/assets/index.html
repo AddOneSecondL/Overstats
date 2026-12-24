@@ -128,6 +128,14 @@
             <fieldset id="matchFilters" aria-label="对局筛选" class="hidden" disabled>
               <div id="matchCriteria"></div>
               <div id="matchOptions">
+                <div id="matchPeer" role="group" aria-label="同玩玩家">
+                  <label for="matchPeerValue">同玩玩家</label>
+                  <select id="matchPeerType" aria-label="同玩查询方式">
+                    <option value="sameplay">战网 ID</option>
+                    <option value="sameplay_token">customer_token</option>
+                  </select>
+                  <input id="matchPeerValue" maxlength="256" autocomplete="off" placeholder="选填，玩家#12345" />
+                </div>
                 <label><input type="checkbox" id="matchFight" />包含角斗领域</label>
                 <label><input type="checkbox" id="matchPrevious" />允许回退上赛季</label>
                 <button type="button" class="ghost-button" id="resetMatchFilters">重置筛选</button>

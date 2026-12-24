@@ -116,6 +116,17 @@ def _route_legs(stops):
     return legs
 
 
+def globe_data(stops):
+    counts = Counter(name for name in stops if name)
+    last = next(name for name in reversed(stops) if name)
+    return {
+        "land": _land(),
+        "legs": list(_route_legs(stops)),
+        "points": [{"name": name, "location": LOCATIONS[name], "count": count, "last": name == last}
+                   for name, count in counts.items()],
+    }
+
+
 def draw_route(canvas, x, y, width, stops, colors, font):
     scale = 3
     w = width * scale

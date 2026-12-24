@@ -264,6 +264,50 @@ def _hero_region(draw, x, y, width, height, name, row):
                 地区排名=" · ".join(f"{b.province} #{b.rank_num}" for b in row.billboards))
 
 
+def _web_hero_card(context, config, box):
+    """Send only display values; all portraits are served from the local catalog."""
+    names = {}
+    for hero in config.get("heroList", []):
+        name = hero.get("name")
+        if not name:
+            continue
+        for key in ("heroGuid", "heroId", "guid", "id"):
+            if hero.get(key):
+                names[str(hero[key])] = name
+
+    boards = []
+    def add_rank(entry, queue):
+        if entry.rank_num > 0:
+            boards.append({"name": names.get(entry.hero_guid, entry.hero_guid),
+                           "queue": entry.queue or queue, "province": entry.province,
+                           "rank": entry.rank_num})
+
+    played = {}
+    for row in context.hero_rows:
+        name = names.get(row.hero_guid) or str(row.payload.get("heroName") or row.hero_guid)
+        if not name:
+            continue
+        names[row.hero_guid] = name
+        overlay = row.rank_overlay
+        played[name] = {
+            "name": name, "level": row.hero_level, "seconds": int(row.game_time),
+            "games": row.match_sum, "wins": row.win_sum, "rate": row.win_rate,
+            "tier": overlay.rank_level if overlay else None,
+            "division": overlay.ranked_level if overlay else None,
+            "color": _readable_hero_color(_resolve_row_hero_color(config, row, name))[:3],
+        }
+        for entry in row.billboards:
+            add_rank(entry, "")
+    for queue, entries in (("预设", context.leftover_preset_billboards), ("开放", context.leftover_open_billboards)):
+        for entry in entries:
+            add_rank(entry, queue)
+    rows = list(played.values())
+    boards.sort(key=lambda item: (item["rank"], item["name"], item["queue"]))
+    x, y, right, bottom = box
+    return {"box": [x, y, right - x, bottom - y], "title": context.hero_title, "fields": {},
+            "heroPanel": {"rows": rows, "boards": boards, "ink": C.INK[:3], "accent": C.ACCENT[:3]}}
+
+
 @themed
 def render_profile_summary(context: ProfileRenderContext, *, regions=None) -> RenderedImage:
     config = _load_ow_config()
@@ -275,13 +319,13 @@ def render_profile_summary(context: ProfileRenderContext, *, regions=None) -> Re
     # Columns stack independently and loosen their rows to reach a shared bottom edge.
     wide_middle = not matches
     middle_w = COL_C[0] + COL_C[1] - COL_B[0] if wide_middle else COL_B[1]
-    usage_lines = max(1, len(hero_rows))
+    usage_lines = HERO_ROW_LIMIT if regions is not None else max(1, len(hero_rows))
     recent_lines = max(1, len(matches))
     left_natural = STATS_CARD_H + SECTION_GAP + CARD_HEAD + usage_lines * USAGE_ROW_PITCH + 14
     middle_fixed = TOP_HEROES_CARD_H + SECTION_GAP + ROLE_HEAD + 4 * ROLE_ROW_PITCH + 14
     right_natural = CARD_HEAD + recent_lines * RECENT_ROW_PITCH + 14 if matches else 0
     billboard_room = max(left_natural, right_natural, middle_fixed + SECTION_GAP + BILLBOARD_MIN_H) - middle_fixed - SECTION_GAP
-    billboard_layout = _billboard_layout(open_billboards, preset_billboards, middle_w, billboard_room)
+    billboard_layout = None if regions is not None else _billboard_layout(open_billboards, preset_billboards, middle_w, billboard_room)
     billboard_h = billboard_layout["height"] if billboard_layout else 0
     middle_natural = middle_fixed + (SECTION_GAP + billboard_h if billboard_h else 0)
     columns_h = max(left_natural, middle_natural, right_natural)
@@ -310,16 +354,13 @@ def render_profile_summary(context: ProfileRenderContext, *, regions=None) -> Re
     left_x, left_w = COL_A
     _draw_stats_card(canvas, draw, context.selected_payload, left_x, body_top, left_w)
     usage_top = body_top + STATS_CARD_H + SECTION_GAP
-    _draw_hero_usage_card(
-        canvas,
-        draw,
-        config,
-        hero_rows,
-        (left_x, usage_top, left_x + left_w - 1, body_top + columns_h - 1),
-        hero_title=context.hero_title,
-        quick_mode=context.quick_mode,
-        pitch=usage_pitch,
-    )
+    usage_box = (left_x, usage_top, left_x + left_w - 1, body_top + columns_h - 1)
+    if regions is not None:
+        _card(draw, usage_box, context.hero_title, display=False)
+        regions.append(_web_hero_card(context, config, usage_box))
+    else:
+        _draw_hero_usage_card(canvas, draw, config, hero_rows, usage_box,
+                              hero_title=context.hero_title, quick_mode=context.quick_mode, pitch=usage_pitch)
 
     middle_x = COL_B[0]
     middle_top = body_top

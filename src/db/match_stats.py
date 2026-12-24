@@ -33,6 +33,8 @@ class IDPoolDB:
     _write_lock = threading.Lock()
     _warned_messages: set[str] = set()
 
+    summary_revision = 0
+
     def __init__(self, db_path: Optional[Path] = None, *args: Any, **kwargs: Any) -> None:
         self.db_path = Path(db_path or MATCH_STATS_DB_PATH)
 
@@ -319,7 +321,7 @@ class IDPoolDB:
             rank_scores=rank_scores,
             group_by_rank=group_by_rank,
         )
-        if summary_rows or preaggregated_only:
+        if summary_rows or preaggregated_only or not self._table_exists(conn, COMP_DATA_TABLE):
             try:
                 conn.close()
             except Exception:
