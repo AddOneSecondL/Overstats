@@ -20,6 +20,7 @@ try:
 except ModuleNotFoundError:
     from src.modules.season_config import normalize_query_tool_config
 
+from ..dashen_stat_supplements import supplement_hero_attrs
 from .requests import MANUAL_KEYS, REMOTE_HEADERS, QueryToolRequests
 
 
@@ -120,6 +121,10 @@ def _retain_local_map_fallbacks(data: Dict[str, Any], local: Dict[str, Any]) -> 
 
 
 def read_query_tool(default: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    return supplement_hero_attrs(_read_stored_config(default))
+
+
+def _read_stored_config(default: Dict[str, Any] | None = None) -> Dict[str, Any]:
     # Git owns the resource configuration. Runtime owns only the remote cache.
     data = dict(default or {})
     local = _read_config_object(QUERY_TOOL_PATH)
@@ -380,7 +385,7 @@ class QueryToolModule:
             if _CONFIG_UPDATED and not force and _CONFIG_CACHE is not None:
                 return _CONFIG_CACHE
 
-            local_config = read_query_tool(default={})
+            local_config = _read_stored_config()
             remote_config = _run_async_sync(self.requests.fetch_remote_query_tool)
             merged_config = dict(local_config)
             merged_config.update(remote_config)
@@ -397,9 +402,9 @@ class QueryToolModule:
             except Exception as exc:
                 logging.getLogger("overstats").error(f"failed to write {QUERY_TOOL_RUNTIME_PATH}", exc_info=exc, extra={"file_only": True})
 
-            _CONFIG_CACHE = merged_config
+            _CONFIG_CACHE = supplement_hero_attrs(merged_config)
             _CONFIG_UPDATED = True
-            return merged_config
+            return _CONFIG_CACHE
 
     def ensure_assets(self) -> Dict[str, Any]:
         return ensure_query_tool_assets(self.load(force_refresh=False))

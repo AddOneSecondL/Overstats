@@ -47,6 +47,7 @@ try:
 except ModuleNotFoundError:
     from src.modules.risk_status import draw_risk_status_badge, measure_risk_status_badge
 
+from ..dashen_stat_supplements import is_per_second_stat
 from .render import (
     RenderedImage,
     _cached_path_for_url,
@@ -301,6 +302,8 @@ def _format_stat_value(value: Any, value_text: str = "", value_guid: Any = None)
         numeric = float(value)
     except (TypeError, ValueError):
         return str(value or "-")
+    if is_per_second_stat(value_guid):
+        numeric *= 600
     if is_hero_avg_percent_stat(value_text):
         percent = numeric * 100 if abs(numeric) <= 1 else numeric
         text = f"{percent:.1f}"

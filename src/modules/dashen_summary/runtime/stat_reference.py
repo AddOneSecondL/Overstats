@@ -5,6 +5,7 @@ import time
 from typing import Any, Iterable, Optional, Sequence
 
 from ....constants.ranks import normalize_raw_rank_bucket
+from ...dashen_stat_supplements import is_per_second_stat
 
 
 HERO_AVG_PERCENT_KEYWORDS = ("率", "效率", "占比")
@@ -63,6 +64,8 @@ def normalize_dashen_hero_stat_value(
         user_time_sec = float(user_time_sec or 0)
     except (TypeError, ValueError):
         return None
+    if is_per_second_stat(value_guid):
+        return value * 600
     if is_hero_avg_percent_stat(value_text):
         return clamp_percent_value(value)
     if is_hero_avg_raw_stat(value_text, value_guid):

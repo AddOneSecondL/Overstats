@@ -68,6 +68,7 @@ from .summary_style import (
     with_alpha,
 )
 from ...hero_portrait import portrait_backdrop
+from ...dashen_stat_supplements import is_per_second_stat, match_total_guid
 from .summary_typography import SmoothDraw, smooth_mask
 from .db import IDPoolDB
 from .ow_config import load_ow_config
@@ -438,6 +439,8 @@ def normalize_dashen_hero_stat_value(value, user_time_sec, value_text=None, valu
         user_time_sec = float(user_time_sec or 0)
     except (TypeError, ValueError):
         return None
+    if is_per_second_stat(value_guid):
+        return value * 600
     if _is_hero_avg_percent_stat(value_text):
         return _clamp_percent_value(value)
     if _is_hero_avg_raw_stat(value_text, value_guid):
@@ -3117,10 +3120,14 @@ def _build_period_stat_highlights(detail_pairs, resolved_target):
             if avg_value and current_value <= avg_value:
                 continue
             avg_ratio = (current_value / avg_value) if avg_value else 0
+            total_guid = match_total_guid(guid)
+            if total_guid != guid:
+                raw_value = _get_stat_value(stat_map, total_guid, None)
+                stat_name = stat_name.removeprefix("每10分钟")
             candidates.append({
                 "hero_guid": canonical_guid,
                 "hero_name": _hero_name(canonical_guid),
-                "value_guid": guid,
+                "value_guid": total_guid,
                 "value_text": stat_name,
                 "value_display": _format_hero_avg_value(current_value, stat_name),
                 "raw_value_display": _format_hero_avg_value(raw_value, stat_name),
@@ -3649,6 +3656,8 @@ def _season_feature_evidence(record, parsed):
             unit="ratio" if ratio else "per10"
             ref=baseline["units"]["per10"]["stats"].get(key)
             if ref is None:
+                if is_per_second_stat(key):
+                    continue  # A per-game baseline cannot be compared with a rate.
                 if not record.get("single_hero") and not ratio:
                     continue
                 ref=baseline["units"]["per_game"]["stats"].get(key)
@@ -3660,6 +3669,8 @@ def _season_feature_evidence(record, parsed):
                 ref=ref/100 if ref>1 else ref
                 if not 0<=current<=1 or not 0<ref<=1:
                     continue
+            elif is_per_second_stat(key):
+                current *= 600
             elif unit=="per10":
                 current=current*600/seconds
             change=(current-ref)/ref
