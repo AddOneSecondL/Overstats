@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..stat_icons import draw_stat_icon
 import logging
 from ...constants.ranks import RAW_RANK_ID_TO_NAME, rank_name_cn, raw_rank_score_parts
 from ..appreciation import load_appreciation_icon
@@ -642,13 +643,14 @@ def _draw_stat_group(
     val_max: Any,
     series: Sequence[tuple[str, Any]],
 ) -> None:
-    bar_x = x + 70
-    bar_width = 262
+    bar_x = x + 89
+    bar_width = 243
     max_value = _safe_float(val_max)
     if max_value <= 0:
         max_value = 1
 
-    draw.text((x, y_base + 28), label_txt, font=_ui_font(25, bold=True), fill=C.TEXT, anchor="lm")
+    draw_stat_icon(draw, x, y_base+28, 22, label_txt)
+    draw.text((x+28, y_base + 28), label_txt, font=_ui_font(25, bold=True), fill=C.TEXT, anchor="lm")
     for index, (value, (prefix, color)) in enumerate(zip((val_ave, val_recent, val_server), series)):
         number = _safe_float(value)
         row_y = y_base + 2 + index * 19
@@ -692,7 +694,10 @@ def _draw_radar_chart(
     label_font = _ui_font(23)
     for index, angle in enumerate(angles):
         draw.line((center_x, center_y, *point(angle, radius)), fill=grid, width=1.5)
-        draw.text(point(angle, radius + 30), data_dict[keys[index]][2], font=label_font, fill=C.TEXT, anchor="mm")
+        lx, ly = point(angle, radius + 34)
+        label = data_dict[keys[index]][2]
+        draw_stat_icon(draw, lx - draw.textlength(label, font=label_font) / 2 - 11, ly, 17, label, fill=C.TEXT)
+        draw.text((lx + 11, ly), label, font=label_font, fill=C.TEXT, anchor="mm")
 
     points = []
     for index, key in enumerate(keys):

@@ -5,6 +5,7 @@ import base64
 import math
 import re
 
+from ..modules.stat_icons import stat_icon_key, stat_icon_png
 from ..modules.errors import ModuleError
 from ..modules.dashen_match import DashenMatchQuery
 from ..modules.dashen_match import service as matches
@@ -13,7 +14,7 @@ from ..modules.dashen_match.render import (
     MATCH_LIST_STAT_KEYS, MATCH_LIST_MAX_FLAGS, _match_list_baselines, _match_stat_number,
     _extract_match_detail_data, _load_ow_config, _mode_label, _resolve_player_hero,
 )
-from ..modules.dashen_match.enhanced_render import GAME_TIME_GUID, _hero_stat_rows, _match_stat
+from ..modules.dashen_match.enhanced_render import GAME_TIME_GUID, KILL_GUID, ASSIST_GUID, DEATH_GUID, FINAL_HIT_GUID, _hero_stat_rows, _match_stat
 from ..modules.preview_progress import report
 
 
@@ -50,6 +51,20 @@ def _number(value):
 
 def _interactive_match(root, focus, personal):
     config = _load_ow_config()
+    icons = {}
+
+    def icon(label, guid="", hero=""):
+        key = stat_icon_key(label, guid=guid, hero=hero) or "generic"
+        if key not in icons:
+            icons[key] = "data:image/png;base64," + base64.b64encode(stat_icon_png(None if key == "generic" else key)).decode("ascii")
+        return key
+
+    columns = {"kill": ("消灭", KILL_GUID), "assist": ("助攻", ASSIST_GUID),
+               "death": ("阵亡", DEATH_GUID), "finalHit": ("最后一击", FINAL_HIT_GUID),
+               "heroDamage": ("伤害",), "cure": ("治疗",), "resistDamage": ("抵挡",),
+               "soloKills": ("单独消灭",), "damageTaken": ("承受伤害",),
+               "healingTaken": ("受到治疗",), "targetCompetingTime": ("目标争夺时间",)}
+    column_icons = {key: icon(*args) for key, args in columns.items()}
     teams = []
     for key in ("teammateList", "enemyList"):
         rows = []
@@ -75,6 +90,8 @@ def _interactive_match(root, focus, personal):
             if row["label"] == row["guid"]:
                 continue
             metric = {key: row[key] for key in ("label", "value_text", "avg_text", "avg_ratio")}
+            metric["icon"] = icon(row["label"], row["guid"], row.get("hero_guid"))
+            metric["lowerIsBetter"] = row.get("lower_is_better", False)
             if row["guid"] == GAME_TIME_GUID:
                 metric["value_text"] = _format_duration(_number(hero["statMap"][GAME_TIME_GUID]))
             metrics.append(metric)
@@ -84,6 +101,7 @@ def _interactive_match(root, focus, personal):
             "metrics": metrics,
         })
     return {
+        "icons": icons, "columnIcons": column_icons,
         "teams": teams, "heroes": sorted(heroes, key=lambda h: -h["seconds"]),
         "score": [_number(root.get(k)) for k in ("teamScore", "opponentScore")],
         "duration": _format_duration(root.get("gameTimeSec")),

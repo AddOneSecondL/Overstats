@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..stat_icons import draw_stat_icon
 from io import BytesIO
 import math
 
@@ -62,7 +63,9 @@ def _radar(canvas, draw, axes, cy):
     offsets = ((0,-218),(224,-109),(224,109),(0,195),(-224,109),(-224,-109))
     for axis, (dx, dy) in zip(axes, offsets):
         x, y = cx + dx, cy + dy
-        _center(draw, x, y, axis["label"], 23)
+        label = axis["label"]
+        draw_stat_icon(draw, x - draw.textlength(label, font=_font(23)) / 2 - 12, y + 15, 19, label)
+        _center(draw, x + 12, y, label, 23)
         _center(draw, x, y+31, f'{_raw(axis["values"][0])} / {_raw(axis["values"][1])}', 18, MUTED)
     if not any(any(v is not None for v in a["normalized"]) for a in axes):
         draw.rounded_rectangle((cx-99,cy-26,cx+99,cy+26),radius=9,fill=CARD)
@@ -140,7 +143,8 @@ def render_career_compare(data):
                 for j, key in enumerate(("胜率", "KDA", "游戏时间")):
                     yy = y+252+j*118
                     draw.rounded_rectangle((x+18, yy, x+348, yy+100), radius=12, fill=(25, 39, 54))
-                    draw.text((x+36, yy+14), key, font=_font(18), fill=MUTED)
+                    draw_stat_icon(draw, x+36, yy+25, 20, key, hero=section["hero_name"])
+                    draw.text((x+64, yy+14), key, font=_font(18), fill=MUTED)
                     value = display(lookup.get(key))
                     draw.text((x+36, yy+46), value, font=_fit_font(draw, value, 34, 296, bold=True), fill=COLORS[side])
             else:
@@ -163,8 +167,11 @@ def render_career_compare(data):
                         draw.rounded_rectangle((x, row_y+9, x+3, row_y+row_h-14), radius=1, fill=GREEN)
                     label_lines = lines if metric else ["—"]
                     label_y = row_y + (row_h-5-len(label_lines)*25)//2
+                    if metric:
+                        draw_stat_icon(draw, x+16, row_y+(row_h-5)/2, 24, metric["label"],
+                                       hero=section["hero_name"])
                     for j, line in enumerate(label_lines):
-                        draw.text((x+20, label_y+j*25), line, font=_font(20), fill=WHITE if metric else MUTED)
+                        draw.text((x+50, label_y+j*25), line, font=_font(20), fill=WHITE if metric else MUTED)
                     value = display(metric)
                     draw.text((x+526, row_y+(row_h-30)//2), value,
                               font=_fit_font(draw, value, 25, 224, bold=True), fill=GREEN if better==side else WHITE)

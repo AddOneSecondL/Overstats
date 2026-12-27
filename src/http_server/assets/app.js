@@ -1949,7 +1949,19 @@ function moduleDefaults(id) {
   }
   byId("matchBack").onclick = closeMatch;
 
+  function statLabel(label, src) {
+    const text = node("span", "stat-label", label);
+    if (src?.startsWith("data:image/png;base64,")) {
+      const icon = new Image(18, 18);
+      icon.alt = "";
+      icon.src = src;
+      text.prepend(icon);
+    }
+    return text;
+  }
+
   function interactiveBoard(model) {
+    const stat = (key, label) => statLabel(label, model.icons?.[model.columnIcons?.[key]]);
     const board = node("div", "live-board");
     const columns = {kill:"消灭", assist:"助攻", death:"阵亡", heroDamage:"伤害", cure:"治疗", resistDamage:"抵挡"};
     const extra = {finalHit:"最后一击", soloKills:"单独消灭", damageTaken:"承受伤害",
@@ -1984,12 +1996,12 @@ function moduleDefaults(id) {
           toggle.append(cell);
         }
         for (const [key, label] of Object.entries(extra)) {
-          if (stats[key] != null) detail.append(node("span", "", label + " " + format(stats[key])));
+          if (stats[key] != null) detail.append(stat(key, label + " " + format(stats[key])));
         }
         for (const key of ["heroDamage", "cure", "resistDamage"]) {
           if (team.some(p => p.stats[key] == null)) continue;
           const total = team.reduce((sum, p) => sum + p.stats[key], 0);
-          if (total) detail.append(node("span", "", columns[key] + "占比 " + (100 * stats[key] / total).toFixed(1) + "%"));
+          if (total) detail.append(stat(key, columns[key] + "占比 " + (100 * stats[key] / total).toFixed(1) + "%"));
         }
         if (!detail.childElementCount) detail.textContent = "本场未提供额外统计";
         toggle.setAttribute("aria-expanded", "false");
@@ -2003,7 +2015,8 @@ function moduleDefaults(id) {
       });
       let sortKey, direction;
       for (const [key, label] of Object.entries(columns)) {
-        const button = node("button", "", label);
+        const button = node("button", "");
+        button.append(stat(key, label));
         button.type = "button";
         button.onclick = () => {
           direction = sortKey === key ? -direction : -1;
@@ -2024,7 +2037,7 @@ function moduleDefaults(id) {
     return board;
   }
 
-  function interactiveHeroes(heroes) {
+  function interactiveHeroes(heroes, icons) {
     const panel = node("div", "live-personal");
     const choices = node("div", "live-choices");
     const search = node("input", "");
@@ -2038,10 +2051,12 @@ function moduleDefaults(id) {
       for (const metric of current.metrics) {
         if (!metric.label.includes(search.value.trim())) continue;
         const tile = node("div", "");
-        tile.append(node("span", "", metric.label), node("b", "", metric.value_text));
+        tile.append(statLabel(metric.label, icons?.[metric.icon]), node("b", "", metric.value_text));
         if (metric.avg_ratio != null) {
           const delta = (metric.avg_ratio - 1) * 100;
-          tile.append(node("small", "", "参考均值 " + metric.avg_text + " · " + (delta > 0 ? "+" : "") + delta.toFixed(1) + "%"));
+          const diff = node("small", "", "参考均值 " + metric.avg_text + " · " + (delta > 0 ? "+" : "") + delta.toFixed(1) + "%");
+          if (Math.abs(delta) >= 0.05) diff.className = (metric.lowerIsBetter ? delta < 0 : delta > 0) ? "above" : "below";
+          tile.append(diff);
         }
         grid.append(tile);
       }
@@ -2116,7 +2131,7 @@ function moduleDefaults(id) {
       const model = data.interactive;
       const views = {
         board: model?.teams.some(team => team.length) && interactiveBoard(model),
-        personal: model?.heroes.length && interactiveHeroes(model.heroes),
+        personal: model?.heroes.length && interactiveHeroes(model.heroes, model.icons),
       };
       function show(tab) {
         dismiss();

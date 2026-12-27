@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..stat_icons import draw_stat_icon
 import html
 import logging
 from ..map_modes import draw_map_mode_icon
@@ -817,6 +818,8 @@ def _render_fight_match_detail(
             ("装备", 1266),
         ]:
             label_font = font_en if str(label).isascii() else font_sm
+            if label in {"KAD", "伤害", "治疗", "承伤", "资金"}:
+                draw_stat_icon(draw, x - 19, y + round_header_h // 2, 15, label)
             draw.text((x, y + round_header_h // 2), label, font=label_font, fill=(178, 184, 198, 255), anchor="lm")
 
         allies = list(round_data.get("teammateList") or [])
@@ -951,7 +954,8 @@ def _draw_match_row(
             center = x + col_w * (col + 0.5)
             if col:
                 draw.line((x + col_w * col, y + 17, x + col_w * col, y + 54), fill=(44, 56, 74, 255), width=1)
-            draw.text((center, y + 19), label, font=label_font, fill=(154, 170, 191), anchor="mm")
+            draw_stat_icon(draw, center - draw.textlength(label, font=label_font)/2 - 8, y + 19, 12, label)
+            draw.text((center + 8, y + 19), label, font=label_font, fill=(154, 170, 191), anchor="mm")
             # One value per column, so the same stat lines up down the whole list.
             text = _match_stat_text(match, key)
             value_font = _fit_font(draw, text, _font_num_display, 17, 11, int(col_w) - 8)
@@ -1025,6 +1029,8 @@ def _draw_detail_team(
     ]
     for text, x in headers:
         header_font = _font_meta(max(15, int(getattr(font_sm, "size", 16)))) if str(text).isascii() else font_sm
+        if text in {"K / A / D", "伤害", "治疗", "承伤"}:
+            draw_stat_icon(draw, x - 21, header_y + 17, 16, text)
         draw.text((x, header_y + 8), text, fill=(178, 184, 198), font=header_font)
 
     row_y = header_y + 34

@@ -180,7 +180,7 @@ def _hero_details(item, hero_guid, config):
             continue
         for values, unit in ((per10,"每10分钟"),(average,"场均")):
             if key in values:
-                stats.append(dict(label=label,value=values[key],unit=unit))
+                stats.append(dict(label=label,value=values[key],unit=unit,guid=key))
                 break
     return dict(kda=kda,combat=tuple(combat),special_stats=tuple(stats))
 

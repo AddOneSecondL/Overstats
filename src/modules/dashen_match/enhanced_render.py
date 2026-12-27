@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..stat_icons import draw_stat_icon
 from ..map_modes import draw_map_mode_icon
 from ..dashen_summary.runtime import match_awards
 
@@ -435,6 +436,7 @@ def _hero_stat_rows(
             {
                 "guid": guid,
                 "label": label,
+                "hero_guid": hero_guid,
                 "value_text": _format_stat_value(raw_value, label, guid),
                 "value_type": value_type,
                 "band": compare.get("band", "unknown"),
@@ -538,13 +540,13 @@ def render_player_hero_detail(
     card_gap = 18
     grid_gap = 14
     # Tall enough for the value with its average beneath it, without the two overlapping.
-    stat_row_h = 39
-    stat_tile_h = 34
+    stat_row_h = 48
+    stat_tile_h = 43
     # Right-hand columns of each stat tile: value/average, vs-average delta, mini bar.
     stat_value_w = 86
-    stat_delta_w = 46
-    stat_bar_w = 84
-    legend_h = 52
+    stat_delta_w = 62
+    stat_bar_w = 66
+    legend_h = 62
 
     if not hero_list:
         image = Image.new("RGBA", (card_width, 220), (20, 24, 34, 255))
@@ -562,12 +564,14 @@ def render_player_hero_detail(
         block_h = 107 + rows_per_col * stat_row_h
         layout_rows.append((hero, stat_rows, block_h))
         total_height += block_h + card_gap
-    total_height += page_padding
+    total_height += page_padding - card_gap
 
     image = Image.new("RGBA", (card_width, total_height), (18, 22, 30, 255))
     draw = ImageDraw.Draw(image, "RGBA")
     draw.text((page_padding, 20), "对局详细数据", font=_font_chinese(28), fill=(255, 255, 255, 255))
-    _draw_legend(draw, page_padding, 58, _font_chinese(14))
+    _draw_legend(draw, page_padding, 58, _font_chinese(16))
+    draw.text((card_width - page_padding, 35), f"{len(hero_list)} 位英雄", anchor="rm",
+              font=_font_chinese(18), fill=(177, 207, 232))
 
     hero_lookup = {str(hero.get("heroGuid")): hero for hero in config.get("heroList", []) or [] if hero.get("heroGuid")}
     perk_lookup = _perk_lookup(config)
@@ -609,9 +613,15 @@ def render_player_hero_detail(
             time_line = f"{int(hero_time // 60):02d}:{int(hero_time % 60):02d}"
         draw.text((hero_text_x, box[1] + 48), time_line, font=_font_num_display(15), fill=(186, 196, 212, 255))
 
+        compared = [r for r in stat_rows if r["avg_ratio"] is not None]
+        better = sum(r["avg_ratio"] < 1 if r["lower_is_better"] else r["avg_ratio"] > 1 for r in compared)
+        summary = f"{len(stat_rows)} 项数据"
+        if compared:
+            summary += f"   ·   {better}/{len(compared)} 项优于均值"
+        draw.text((box[2] - 152, y + 38), summary, anchor="rm", font=_font_chinese(17), fill=(203, 218, 237))
+        if match_game_time_sec and ratio > 0:
+            draw.rectangle((box[0], y + 76, box[0] + round((box[2] - box[0]) * ratio), y + 78), fill=role_fill)
         if regions is not None:
-            compared = [r for r in stat_rows if r["avg_ratio"] is not None]
-            better = sum(r["avg_ratio"] < 1 if r["lower_is_better"] else r["avg_ratio"] > 1 for r in compared)
             fields = {"出场时间": time_line, "统计项": len(stat_rows)}
             if compared:
                 fields["优于均值"] = f"{better} / {len(compared)}"
@@ -633,6 +643,8 @@ def render_player_hero_detail(
         inner_width = box[2] - box[0] - 40
         column_w = (inner_width - grid_gap) // 2
         for index, row in enumerate(stat_rows):
+            if row["guid"] == GAME_TIME_GUID:
+                row = {**row, "value_text": f"{int(hero_time // 60):02d}:{int(hero_time % 60):02d}"}
             column = index % 2
             row_index = index // 2
             row_x = inner_left + column * (column_w + grid_gap)
@@ -655,15 +667,17 @@ def render_player_hero_detail(
             bar_right = delta_right - stat_delta_w - 10
             bar_left = bar_right - stat_bar_w
             label_limit = (bar_left if ratio is not None else value_right - stat_value_w) - row_x - 24
-            draw.text((row_x + 12, row_y + stat_tile_h // 2), _fit_text(draw, _display_label(row), _font_chinese(14), label_limit), font=_font_chinese(14), fill=(194, 202, 216, 255), anchor="lm")
-            value_y = row_y + 2 if has_avg else row_y + (stat_tile_h - 16) // 2
-            draw.text((value_right, value_y), row["value_text"], font=_font_num_display(15), fill=value_color, anchor="ra")
+            draw_stat_icon(draw, row_x + 10, row_y + stat_tile_h // 2, 23, _display_label(row),
+                           hero=row.get("hero_guid"), guid=row.get("guid"))
+            draw.text((row_x + 38, row_y + stat_tile_h // 2), _fit_text(draw, _display_label(row), _font_chinese(16), max(1, label_limit - 26)), font=_font_chinese(16), fill=(194, 202, 216, 255), anchor="lm")
+            value_y = row_y + 2 if has_avg else row_y + (stat_tile_h - 19) // 2
+            draw.text((value_right, value_y), row["value_text"], font=_font_num_display(18), fill=value_color, anchor="ra")
             if has_avg:
-                avg_font = _font_num_display(10)
+                avg_font = _font_num_display(12)
                 avg_y = row_y + stat_tile_h - 3
                 draw.text((value_right, avg_y), row["avg_text"], font=avg_font, fill=(150, 160, 175, 255), anchor="rd")
                 avg_w = draw.textlength(row["avg_text"], font=avg_font)
-                draw.text((value_right - avg_w - 4, avg_y), "均值", font=_font_chinese(10), fill=(150, 160, 175, 255), anchor="rd")
+                draw.text((value_right - avg_w - 4, avg_y), "均值", font=_font_chinese(12), fill=(150, 160, 175, 255), anchor="rd")
             if ratio is not None:
                 # Thin track: the tick marks the average, the fill reaches 2x average at most.
                 mid_y = row_y + stat_tile_h // 2
@@ -686,7 +700,7 @@ def render_player_hero_detail(
                 number_font = _font_num_display(12)
                 draw.text((delta_right, mid_y), number, font=number_font, fill=delta_color, anchor="rm")
                 if arrow:
-                    draw.text((delta_right - draw.textlength(number, font=number_font) - 2, mid_y), arrow, font=_font_chinese(10), fill=delta_color, anchor="rm")
+                    draw.text((delta_right - draw.textlength(number, font=number_font) - 2, mid_y), arrow, font=_font_chinese(12), fill=delta_color, anchor="rm")
         y += block_h + card_gap
 
     return _pil_to_rendered(image)
@@ -723,15 +737,15 @@ def render_all_players_waterfall(
         return _pil_to_rendered(image)
 
     pad = 24
-    player_w = 330
+    player_w = 370
     col_gap = 12
     team_row_gap = 28 if any(item.get("team_type") == "teammate" for item in players) and any(item.get("team_type") != "teammate" for item in players) else 0
     header_h = 78
     title_row_h = 22
     after_title_gap = 7
-    stat_row_h = 20
+    stat_row_h = 26
     stat_gap = 4
-    hero_header_h = 47
+    hero_header_h = 54
     hero_gap = 7
     bottom_pad = 38
     promoted_stat_guids = {KILL_GUID, ASSIST_GUID, DEATH_GUID, GAME_TIME_GUID}
@@ -787,12 +801,6 @@ def render_all_players_waterfall(
             return tag.strip() or text, f"#{num.strip()}"
         return text or "未知玩家", ""
 
-    def _format_seconds(value: Any) -> str:
-        try:
-            return str(int(round(float(value or 0))))
-        except (TypeError, ValueError):
-            return "0"
-
     def _format_ratio(value: Any) -> str:
         try:
             seconds = float(value or 0)
@@ -810,20 +818,40 @@ def render_all_players_waterfall(
     def _value_fill(band: str) -> tuple[int, int, int, int]:
         return HIGHLIGHT_COLORS.get(str(band or ""), text_main)
 
-    def _hero_block_meta(player: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], int]]:
+    stat_cell_w = (player_w - 20 - stat_gap) // 2
+    label_font, value_font = _font_chinese(14), _font_num_display(15)
+
+    def _stat_grid(rows):
+        # Keep short metrics paired, but reserve both cells for a long label or value.
+        lines = []
+        for row in rows:
+            width = label_font.getlength(_display_label(row)) + value_font.getlength(row["value_text"]) + 38
+            wide = width > stat_cell_w
+            if not wide and lines and len(lines[-1]) == 1 and lines[-1][0][1] == stat_cell_w:
+                lines[-1].append((row, stat_cell_w))
+            else:
+                lines.append([(row, player_w - 20 if wide else stat_cell_w)])
+        for line in lines:
+            if len(line) == 1:
+                line[0] = (line[0][0], player_w - 20)
+        return lines
+
+    def _hero_block_meta(player):
         blocks = []
         for hero in _player_heroes(player):
-            stat_rows = _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {})
-            stat_rows = [row for row in stat_rows if row["guid"] not in promoted_stat_guids]
-            rows_per_col = max(1, math.ceil(len(stat_rows) / 2)) if stat_rows else 0
-            block_h = hero_header_h + rows_per_col * stat_row_h + hero_gap
+            all_rows = _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {})
+            stat_rows = [row for row in all_rows if row["guid"] not in promoted_stat_guids]
+            grid = _stat_grid(stat_rows)
+            block_h = hero_header_h + len(grid) * stat_row_h + hero_gap
             hero_guid = str(hero.get("heroGuid") or hero.get("heroId") or "")
             hero_info = hero_lookup.get(hero_guid) or _find_hero(config, hero_guid)
-            blocks.append((hero, hero_info, stat_rows, block_h))
+            blocks.append((hero, hero_info, grid, block_h, {row["guid"]: row for row in all_rows}))
         return blocks
 
+    layouts = {id(player): _hero_block_meta(player) for player in players}
+
     def _player_panel_height(player: dict[str, Any]) -> int:
-        content_h = sum(block_h for _, _, _, block_h in _hero_block_meta(player))
+        content_h = sum(block_h for _, _, _, block_h, _ in layouts[id(player)])
         return header_h + title_row_h + after_title_gap + content_h + 8
 
     def _team_row_width(team_players: Sequence[dict[str, Any]]) -> int:
@@ -926,11 +954,11 @@ def render_all_players_waterfall(
             )
 
         current_y = title_y + title_row_h + after_title_gap
-        for hero, hero_info, stat_rows, block_h in _hero_block_meta(player):
+        for hero, hero_info, grid, _, row_map in layouts[id(player)]:
             stat_map = hero.get("statMap", {}) or {}
             hero_guid = str(hero.get("heroGuid") or hero.get("heroId") or "")
             hero_name = hero_info.get("name") or hero_guid or "未知英雄"
-            row_map = {row["guid"]: row for row in _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {})}
+
 
             draw.rectangle((x + 10, current_y, x + player_w - 10, current_y + hero_header_h), fill=(30, 32, 42, 255))
             icon = _load_icon_rgba(_hero_icon_url(hero_info, hero), size=(28, 28))
@@ -947,30 +975,36 @@ def render_all_players_waterfall(
                 ("/", text_main),
                 (str(death_row.get("value_text") or "0"), _value_fill(str(death_row.get("band") or ""))),
             ]
-            kad_width = sum(_measure(draw, text, _font_num_display(13)) for text, _ in kad_parts)
+            kad_width = 92 + sum(_measure(draw, text, _font_num_display(16)) for text, _ in kad_parts)
             draw.text((x + 48, current_y + 4), _fit_text(draw, hero_name, _font_chinese(17), player_w - 68 - kad_width), font=_font_chinese(17), fill=accent_gold)
             kad_x = x + player_w - 16 - kad_width
+            draw.text((kad_x, current_y + 13), "消 / 助 / 亡", font=_font_chinese(13), fill=text_dim, anchor="lm")
+            kad_x += 92
             for text, fill in kad_parts:
-                draw.text((kad_x, current_y + 4), text, font=_font_num_display(13), fill=fill)
-                kad_x += _measure(draw, text, _font_num_display(13))
+                draw.text((kad_x, current_y + 4), text, font=_font_num_display(16), fill=fill)
+                kad_x += _measure(draw, text, _font_num_display(16))
 
             play_seconds = float(stat_map.get(GAME_TIME_GUID, 0) or 0)
-            playtime_text = f"游戏时间{_format_seconds(play_seconds)}秒 | 占比{_format_ratio(play_seconds)}"
-            # en2 has no CJK glyphs, which dropped 游戏时间 / 秒 / 占比 from this line.
-            playtime_font = _font_chinese(12)
+            playtime_text = f"出场 {int(play_seconds // 60):02d}:{int(play_seconds % 60):02d}   ·   占比 {_format_ratio(play_seconds)}"
+            playtime_font = _font_chinese(14)
             draw.text((x + 14, current_y + 30), _fit_text(draw, playtime_text, playtime_font, player_w - 28), font=playtime_font, fill=text_dim)
             current_y += hero_header_h
 
-            stat_cell_w = (player_w - 20 - stat_gap) // 2
-            for index, row in enumerate(stat_rows):
-                column = index % 2
-                row_index = index // 2
-                row_x = x + 10 + column * (stat_cell_w + stat_gap)
+            for row_index, line in enumerate(grid):
                 row_y = current_y + row_index * stat_row_h
-                draw.rectangle((row_x, row_y, row_x + stat_cell_w, row_y + stat_row_h - 1), fill=row_color_a if row_index % 2 == 0 else row_color_b)
-                draw.text((row_x + 4, row_y + 4), _fit_text(draw, _display_label(row), _font_chinese(12), stat_cell_w - 60), font=_font_chinese(12), fill=text_dim)
-                draw.text((row_x + stat_cell_w - 4, row_y + 3), row["value_text"], font=_font_num_display(13), fill=_value_fill(str(row["band"])), anchor="ra")
-            current_y += math.ceil(len(stat_rows) / 2) * stat_row_h + hero_gap
+                mid = row_y + stat_row_h // 2
+                for column, (row, width) in enumerate(line):
+                    row_x = x + 10 + column * (stat_cell_w + stat_gap)
+                    draw.rectangle((row_x, row_y, row_x + width, row_y + stat_row_h - 1),
+                                   fill=row_color_a if row_index % 2 == 0 else row_color_b)
+                    draw_stat_icon(draw, row_x + 5, mid, 17, _display_label(row),
+                                   hero=row.get("hero_guid"), guid=row.get("guid"))
+                    label_w = width - 38 - _measure(draw, row["value_text"], value_font)
+                    draw.text((row_x + 26, mid), _fit_text(draw, _display_label(row), label_font, max(1, label_w)),
+                              font=label_font, fill=text_dim, anchor="lm")
+                    draw.text((row_x + width - 6, mid), row["value_text"], font=value_font,
+                              fill=_value_fill(str(row["band"])), anchor="rm")
+            current_y += len(grid) * stat_row_h + hero_gap
 
     teammates = sorted([player for player in players if player.get("team_type") == "teammate"], key=_player_sort_key)
     enemies = sorted([player for player in players if player.get("team_type") != "teammate"], key=_player_sort_key)
@@ -1276,7 +1310,10 @@ def _render_all_players_waterfall_readable(
                 row_x = x + 12 + column * (stat_cell_w + stat_gap)
                 row_y = current_y + row_index * stat_row_h
                 draw.rounded_rectangle((row_x, row_y, row_x + stat_cell_w, row_y + stat_row_h - 2), radius=8, fill=row_color_a if row_index % 2 == 0 else row_color_b)
-                draw.text((row_x + 8, row_y + 4), _fit_text(draw, _display_label(row), _font_chinese(13), stat_cell_w - 86), font=_font_chinese(13), fill=text_dim)
+                draw_stat_icon(draw, row_x + 8, row_y + stat_row_h // 2, 16, _display_label(row),
+                               hero=row.get("hero_guid"), guid=row.get("guid"))
+                label_w = stat_cell_w - 44 - _measure(draw, row["value_text"], _font_num_display(15))
+                draw.text((row_x + 28, row_y + 4), _fit_text(draw, _display_label(row), _font_chinese(13), max(1, label_w)), font=_font_chinese(13), fill=text_dim)
                 draw.text((row_x + stat_cell_w - 8, row_y + 3), row["value_text"], font=_font_num_display(15), fill=_value_fill(str(row["band"])), anchor="ra")
             current_y += math.ceil(len(stat_rows) / 2) * stat_row_h + hero_gap
 
@@ -1901,7 +1938,8 @@ def render_analysis_report(
                 draw.rectangle((padding - 6, y, width - padding + 6, y + 32), fill=(38, 45, 53))
                 _draw_mixed(draw, (padding, y + 4), title, 18, body_color)
                 for i, (label, _) in enumerate(_TEAM_COLUMNS):
-                    _draw_mixed(draw, (padding + 120 + i * 120, y + 4), label, 18, muted_color)
+                    draw_stat_icon(draw, padding + 120 + i * 120, y + 16, 17, label)
+                    _draw_mixed(draw, (padding + 143 + i * 120, y + 4), label, 18, muted_color)
                 for row, (count, values) in enumerate(rows):
                     color = (135, 206, 250) if row == 0 else (255, 120, 99)
                     team = ("我方", "敌方")[row]

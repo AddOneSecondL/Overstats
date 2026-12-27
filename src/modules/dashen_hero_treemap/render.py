@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..stat_icons import draw_stat_icon
 from ..subroles import draw_subrole_badge, get_subrole
 
 from ..dashen_promo import append_dashen_promo
@@ -469,7 +470,8 @@ def _draw_tile(canvas: Any, *, hero: Dict[str, Any], rect: _Rect, fonts: Dict[st
         kda_text="∞"
     kda_y=rate_y+rate_font.size+7
     kda_font=_load_summary_font(13 if height<190 or width<180 else 19,bold=True)
-    draw.text((pad,kda_y),f"KDA {kda_text}",font=kda_font,fill=(238,204,129))
+    draw_stat_icon(draw, pad, kda_y+kda_font.size/2+2, 14, "KDA", fill=(238,204,129))
+    draw.text((pad+18,kda_y),_truncate_text(draw,f"KDA {kda_text}",kda_font,width-pad*2-18),font=kda_font,fill=(238,204,129))
     meta_font = _load_summary_font(12 if compact else 17, bold=False)
     perks=list(hero.get("recent_perks") or [])
     footer_lines=1 if hero.get("hide_time_share") else 2 if height>=360 or (height>=250 and not perks) else 1
@@ -484,7 +486,7 @@ def _draw_tile(canvas: Any, *, hero: Dict[str, Any], rect: _Rect, fonts: Dict[st
     max_lines=7 if width>=500 else 4 if width>=300 else 2 if width>=200 else 0
     details=[]
     if combat and width>=300:
-        details.append((f"{combat[0]['unit']}  " + " / ".join(f"{v['label']} {v['value']:.1f}" for v in combat),TEXT_SECONDARY))
+        details.append((f"{combat[0]['unit']}  " + " / ".join(f"{v['label']} {v['value']:.1f}" for v in combat),TEXT_SECONDARY,{}))
     stats=list(hero.get("special_stats") or [])
     perks=list(hero.get("recent_perks") or [])
     perk_height=36
@@ -497,12 +499,14 @@ def _draw_tile(canvas: Any, *, hero: Dict[str, Any], rect: _Rect, fonts: Dict[st
         label=stat['label']; value=stat['value']
         unit="%" if "率" in label else ""
         suffix="" if unit else f" /{stat['unit']}"
-        details.append((f"{label}  {value*100 if unit else value:.1f}{unit}{suffix}",TEXT_SECONDARY))
+        details.append((f"{label}  {value*100 if unit else value:.1f}{unit}{suffix}",TEXT_SECONDARY,stat))
     if details and available:
         draw.line((pad,detail_y-10,min(width-pad,pad+460),detail_y-10),fill=(71,88,110,160))
-    for label,color in details[:available]:
+    for label,color,stat in details[:available]:
         font=_load_summary_font(16 if width>=500 else 14,bold=False)
-        draw.text((pad,detail_y),_truncate_text(draw,label,font,width-pad*2),font=font,fill=color)
+        draw_stat_icon(draw, pad, detail_y+9, 17, stat.get("label", "KDA"),
+                       hero=hero.get("hero_guid"), guid=stat.get("guid"))
+        draw.text((pad+23,detail_y),_truncate_text(draw,label,font,width-pad*2-23),font=font,fill=color)
         detail_y+=29
     for perk_index,perk in enumerate(perks[:perk_slots]):
         perk_left=pad+perk_index*((width-pad*2)//2) if side_by_side else pad

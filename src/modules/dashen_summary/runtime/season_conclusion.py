@@ -1,3 +1,4 @@
+from ...stat_icons import draw_stat_icon
 from ...map_modes import draw_map_mode_icon as _draw_map_mode_icon, gameplay_mode
 from .world_route import draw_route, globe_data, itinerary
 from .rank_histogram import draw_rank_histogram, rank_distribution_counts
@@ -1981,12 +1982,14 @@ def _card(draw, box, title):
 
 def _draw_metric(draw, x, y, label, value, color=None):
     draw.text((x, y), str(value), font=_load_font(40, bold=True), fill=color or C.ACCENT)
-    draw.text((x, y + 50), label, font=_load_font(17), fill=C.MUTED)
+    draw_stat_icon(draw, x, y+60, 17, label)
+    draw.text((x+23, y + 50), label, font=_load_font(17), fill=C.MUTED)
 
 
 def _draw_small_metric(draw, x, y, label, value, color=None):
     draw.text((x, y), str(value), font=_load_font(25, bold=True), fill=color or C.INK)
-    draw.text((x, y + 30), label, font=_load_font(15), fill=C.MUTED)
+    draw_stat_icon(draw, x, y+39, 15, label)
+    draw.text((x+20, y + 30), label, font=_load_font(15), fill=C.MUTED)
 
 
 def _draw_winrate_ring(draw, cx, cy, radius, ratio, color, label, *, caption="胜率"):
@@ -2148,7 +2151,8 @@ def _draw_overall_metrics(draw, rows, x, y, cell_w=150, row_h=86):
             total=_fmt_int(row["total"])
             precision = 2 if row["label"] in ("被赞", "点赞") else 1
             average=f'{row["average"]:,.{precision}f}'
-        draw.text((xx,yy),row["label"],font=_load_font(14),fill=C.MUTED)
+        draw_stat_icon(draw, xx, yy+8, 16, row["label"])
+        draw.text((xx+21,yy),row["label"],font=_load_font(14),fill=C.MUTED)
         font=_fit_text_font(draw,total,cell_w-14,26,17,bold=True)
         draw.text((xx,yy+22),total,font=font,fill=C.INK)
         small=f"场均 {average}"
@@ -3674,7 +3678,7 @@ def _season_feature_evidence(record, parsed):
             elif unit=="per10":
                 current=current*600/seconds
             change=(current-ref)/ref
-            evidence.append({"label":name,"hero_guid":guid,"value":current,"baseline":ref,"unit":unit,
+            evidence.append({"label":name,"hero_guid":guid,"value_guid":key,"value":current,"baseline":ref,"unit":unit,
                              "score":max(10,min(90,50+40*change)),"change":change,"sample_count":baseline["sample_count"]})
     # Show distinctive improvements first; don't promote tiny changes in tiny baselines.
     return sorted([e for e in evidence if e["change"]>0],key=lambda e:e["score"],reverse=True)[:3]
@@ -3890,7 +3894,9 @@ def _draw_award_evidence_bar(draw, x, y, width, label, evidence, color):
     label_width = max(0, width - _text_size(draw, detail, detail_font)[0] - 36)
     label_font = _load_font(14, bold=True)
     center = y + height / 2
-    draw.text((x + 12, center), _truncate_to_width(draw, label, label_font, label_width),
+    draw_stat_icon(draw, x+9, center, 17, evidence.get("label", label),
+                   hero=evidence.get("hero_guid"), guid=evidence.get("value_guid"))
+    draw.text((x + 32, center), _truncate_to_width(draw, label, label_font, max(0, label_width-20)),
               font=label_font, fill=C.INK, anchor="lm")
     draw.text((x + width - 12, center), detail, font=detail_font, fill=C.TEXT, anchor="rm")
 
@@ -5196,7 +5202,9 @@ async def _render_period_image(
             else:
                 draw.ellipse((cell_x + 10, cell_y + 9, cell_x + 42, cell_y + 41), fill=C.SURFACE_RAISED)
             draw.text((cell_x + 50, cell_y + 8), _truncate_to_width(draw, item.get("hero_name"), _load_font(14, bold=True), cell_w - 60), font=_load_font(14, bold=True), fill=C.INK)
-            draw.text((cell_x + 50, cell_y + 27), _truncate_to_width(draw, item.get("value_text"), _load_font(11), cell_w - 60), font=_load_font(11), fill=C.STAT_LABEL)
+            draw_stat_icon(draw, cell_x+49, cell_y+34, 14, item.get("value_text"),
+                           hero=item.get("hero_guid"), guid=item.get("value_guid"))
+            draw.text((cell_x + 67, cell_y + 27), _truncate_to_width(draw, item.get("value_text"), _load_font(11), cell_w - 77), font=_load_font(11), fill=C.STAT_LABEL)
             raw_value_text = item.get("raw_value_display", item.get("value_display", "-"))
             value_text = item.get("value_display", "-")
             raw_value_font = _fit_text_font(draw, raw_value_text, 96, 20, 12, bold=True)
@@ -5439,7 +5447,8 @@ async def _render_period_image(
         draw.text((map_x + 23, center_y), _short_name(_map_name(entry.get("map_guid")), 10), font=_load_font(14), fill=C.TEXT, anchor="lm")
         if value_type == "data_king":
             value_line = f"{entry.get('label')} {entry.get('value_text')}"
-            value_line = _truncate_to_width(draw, value_line, _load_font(14), left_end - value_x - 12)
+            draw_stat_icon(draw, value_x, center_y, 16, entry.get("label"), hero=entry.get("hero_guid"))
+            value_line = _truncate_to_width(draw, value_line, _load_font(14), left_end - value_x - 34)
             draw.text((left_end - 12, center_y), value_line, font=_load_font(14), fill=C.DRAW, anchor="rm")
             continue
         result_text, color = _result_color(entry.get("result"))

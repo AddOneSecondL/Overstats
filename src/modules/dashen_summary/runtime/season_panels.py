@@ -6,8 +6,10 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from pypinyin import lazy_pinyin
 
 if __package__:
+    from ...stat_icons import draw_stat_icon
     from ....constants.rank_queues import ROLE_LABELS, normalize_rank_role, ranked_queue_guid
 else:
+    from src.modules.stat_icons import draw_stat_icon
     from src.constants.rank_queues import ROLE_LABELS, normalize_rank_role, ranked_queue_guid
 
 try:
@@ -327,7 +329,8 @@ def draw_season_panel(canvas, draw, data, box, font, colors, map_name, fit, *, c
         cell_y = y + 30 + row * 86
         is_kda = label == "KDA"
         partial |= covered < count
-        draw.text((cell_x, cell_y), label + ("*" if covered < count else ""), font=font(14), fill=colors.MUTED)
+        draw_stat_icon(draw, cell_x, cell_y+8, 16, label)
+        draw.text((cell_x+21, cell_y), label + ("*" if covered < count else ""), font=font(14), fill=colors.MUTED)
         value_text = compact(value, kda=is_kda)
         draw.text((cell_x, cell_y + 22), value_text, font=fit_font(draw, value_text, font, cell_w - 12, 26, 17), fill=colors.INK)
         if compare_period:

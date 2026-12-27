@@ -1,3 +1,4 @@
+from ..stat_icons import draw_stat_icon
 from ..subroles import draw_subrole_badge, get_subrole
 from ..dashen_promo import append_dashen_promo
 
@@ -31,7 +32,7 @@ def render_compare(data):
         heroes=[p['heroes'][i] if i<len(p['heroes']) else None for p in data['players']]
         rows=[]
         for pair in metric_rows(*heroes):
-            lines=[_wrap_text(measure,m['label'],font,220,100) if m else [] for m in pair]
+            lines=[_wrap_text(measure,m['label'],font,207,100) if m else [] for m in pair]
             row_h=max(58,max((len(line)*22+26 for line in lines),default=58))
             rows.append((pair,lines,row_h))
         sections.append((heroes,rows,184+sum(r[2] for r in rows)))
@@ -89,11 +90,13 @@ def render_compare(data):
                 draw.rectangle((x+1,row_y,x+789,row_y+row_h-1),fill=fill)
                 if m is None:
                     draw.text((x+286,row_y+16),'—',font=font,fill=MUTED);continue
+                draw_stat_icon(draw, x+16, row_y+row_h/2, 27, m['label'],
+                               hero=(heroes[side] or {}).get('hero_guid'), guid=m.get('key'))
                 for j,line in enumerate(lines[side]):
-                    draw.text((x+18,row_y+8+j*22),line,font=font,fill=WHITE)
+                    draw.text((x+52,row_y+8+j*22),line,font=font,fill=WHITE)
                 unit=m['unit'] or '比值'
                 if m.get('direction')==-1:unit+=' · 越低越好'
-                draw.text((x+18,row_y+9+len(lines[side])*22),unit,font=_load_summary_font(12,bold=False),fill=MUTED)
+                draw.text((x+52,row_y+9+len(lines[side])*22),unit,font=_load_summary_font(12,bold=False),fill=MUTED)
                 text=formatted(m.get('value'),m['unit'])
                 draw.text((x+282,row_y+14),text,font=_fit_font(draw,text,22,130,bold=True),fill=GREEN if better==side else WHITE)
                 if data.get('database_enabled'):
