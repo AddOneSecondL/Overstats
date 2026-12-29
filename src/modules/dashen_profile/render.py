@@ -437,9 +437,13 @@ def _display_font(size: int, *, oblique: bool = True) -> Any:
     return font
 
 
-def _card(draw: Any, box: tuple[int, int, int, int], title: str, *, display: bool = True) -> None:
-    x1, y1, x2, y2 = box
+def _card(draw: Any, box: tuple[int, int, int, int], title: str = "", *, display: bool = True) -> None:
     draw.rounded_rectangle(box, radius=RADIUS_CARD + 4, fill=C.SURFACE, outline=C.STROKE, width=1)
+    if title:
+        _card_title(draw, box[0], box[1], title, display=display)
+
+
+def _card_title(draw: Any, x1: int, y1: int, title: str, *, display: bool = True) -> None:
     draw.polygon([(x1 + 26, y1 + 21), (x1 + 34, y1 + 21), (x1 + 29, y1 + 47), (x1 + 21, y1 + 47)], fill=C.ACCENT)
     font = _display_font(38) if display else _ui_font(29, bold=True)
     draw.text((x1 + 46, y1 + 34), title, font=font, fill=C.INK, anchor="lm")
@@ -737,7 +741,7 @@ def _draw_week_action(draw: Any, payload_data: Dict[str, Any], x: int, bottom: i
 
 
 def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_rows: Sequence[HeroUsageRow], x: int, y: int, width: int) -> None:
-    _card(draw, (x, y, x + width - 1, y + TOP_HEROES_CARD_H - 1), "MOST PLAYED HEROES IN SEASON")
+    _card(draw, (x, y, x + width - 1, y + TOP_HEROES_CARD_H - 1))
     gap = 14
     inner_x = x + 22
     tile_w = (width - 44 - gap * 2) // 3
@@ -753,7 +757,8 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
         draw.rounded_rectangle((tile_x, tile_y, tile_x + tile_w, tile_y + tile_h), radius=RADIUS_TILE + 4, fill=C.SURFACE_SUNKEN)
 
         art = hero_art(row.hero_guid, row.hero_level, lambda: _hero_portrait(hero_info, row.payload))
-        canvas.alpha_composite(art, (center_x - art.width // 2, tile_y - 3))
+        # Anchor the square frame, letting the crest extend into the title area.
+        canvas.alpha_composite(art, (center_x - art.width // 2, tile_y - 3 - (art.height - art.width)))
         draw_subrole_badge(canvas, hero_info, center_x + 52, tile_y + 104, 32)
 
         tier_icon = level_badge(row.hero_level, 64)
@@ -764,6 +769,8 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
         draw.text((center_x, tile_y + tile_h - 50), title_text, font=title_font, fill=C.INK, anchor="mm")
         record = f"W:{row.win_sum}/L:{max(0, row.match_sum - row.win_sum)}/WR {int(row.win_rate)}%"
         draw.text((center_x, tile_y + tile_h - 20), record, font=_fit_ui_font(draw, record, tile_w - 20, 20, 15), fill=C.MUTED, anchor="mm")
+
+    _card_title(draw, x, y, "MOST PLAYED HEROES IN SEASON")
 
 
 def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], box: tuple[int, int, int, int], *, pitch: int) -> None:

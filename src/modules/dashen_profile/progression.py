@@ -35,7 +35,7 @@ def _portrait_index() -> dict[str, int]:
     return {key: index for index, key in enumerate(keys)}
 
 
-def _portrait(guid: str, crowned: bool) -> Image.Image | None:
+def _portrait(guid: str) -> Image.Image | None:
     if guid.lower().startswith("0x"):
         try:
             guid = str(int(guid, 16))
@@ -53,18 +53,7 @@ def _portrait(guid: str, crowned: bool) -> Image.Image | None:
         return None
     y, x = divmod(index, cols)
     image = sheet.crop((x * side, y * side, (x + 1) * side, (y + 1) * side))
-    bounds = image.getchannel("A").point(lambda a: 255 if a >= 100 else 0).getbbox()
-    if not bounds:
-        return None
-    # A star sits above gold and red frames. Keep the chin anchored at the badge.
-    if crowned and bounds[1] < 36:
-        bottom = round(side * 416 / 512)
-        width = round(side * (bottom - 36) / (bottom - bounds[1]))
-        result = Image.new("RGBA", image.size)
-        result.alpha_composite(image.resize((width, width), _LANCZOS),
-                               ((side - width) // 2, round(bottom * (1 - width / side))))
-        return result
-    return image
+    return image if image.getchannel("A").getextrema()[1] >= 100 else None
 
 
 def _fallback_portrait(icon: Image.Image | None) -> Image.Image:
@@ -84,20 +73,23 @@ def _fallback_portrait(icon: Image.Image | None) -> Image.Image:
 
 def hero_art(guid: str, level: int, fallback: Callable[[], Image.Image | None]) -> Image.Image:
     stage = min(4, max(0, level // 20))
-    head = _portrait(str(guid), stage >= 3)
+    head = _portrait(str(guid))
     if head is None:
         head = _fallback_portrait(fallback())
     frames = _sheet("frames")
-    if frames is None or frames.width * 2 != frames.height * 5:
+    if frames is None or frames.width % 5 or frames.height < frames.width // 5 * 2:
         return head.resize((_SIZE, _SIZE), _LANCZOS)
     side = frames.width // 5
+    # Only the back layer extends above the square. Keep every portrait at the same scale.
+    extra = frames.height - 2 * side
+    overhang = extra if stage >= 3 else 0
     x = side * stage
-    art = frames.crop((x, 0, x + side, side))
+    art = frames.crop((x, extra - overhang, x + side, extra + side))
     # Leave a little more room for the wing crest on high-level portraits.
     offset = -round(side * .025) if level >= 125 else 0
-    art.alpha_composite(head.resize((side, side), _LANCZOS), (0, offset))
-    art.alpha_composite(frames.crop((x, side, x + side, side * 2)))
-    return art.resize((_SIZE, _SIZE), _LANCZOS)
+    art.alpha_composite(head.resize((side, side), _LANCZOS), (0, overhang + offset))
+    art.alpha_composite(frames.crop((x, extra + side, x + side, frames.height)), (0, overhang))
+    return art.resize((_SIZE, _SIZE + round(overhang * _SIZE / side)), _LANCZOS)
 
 
 def badge_tiers(level: int) -> tuple[int, int]:
