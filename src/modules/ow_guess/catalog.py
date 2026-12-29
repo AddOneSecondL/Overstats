@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections import defaultdict
+from functools import lru_cache
 import html
 import hashlib
+from itertools import combinations
 from pathlib import Path
 import random
 import re
@@ -11,7 +14,7 @@ import httpx
 
 from ..query_tool import read_query_tool, get_cached_asset_path
 from ..errors import ModuleError
-from ...constants import iter_hero_alias_pairs
+from ...constants import CHARA_NAME, iter_hero_alias_pairs
 
 
 EXCLUDED_MAP_MARKERS = (
@@ -28,7 +31,34 @@ def clean_text(value):
 
 
 def hero_aliases(name):
-    return list(dict.fromkeys([name] + [a for a, canonical in iter_hero_alias_pairs() if canonical == name]))
+    return list(dict.fromkeys([name, *CHARA_NAME.get(name, ())]))
+
+
+def skill_aliases(title):
+    short = re.sub(r"[（(].*?[）)]", "", title).strip()
+    return [title, short] if short and short != title else [title]
+
+
+@lru_cache(maxsize=1)
+def f1_question_pools():
+    from ..career_personality.mechanics import load_f1
+    from ..career_personality.tags import load_catalog
+
+    table = load_f1()
+    heroes, skills = defaultdict(set), defaultdict(set)
+    for name, hero in load_catalog()["heroes"].items():
+        for row in table["heroes"][hero["config_guid"]]:
+            # Different IDs can share the same visible label. Form triples within
+            # one F1 row, even when two firing modes share the same display name.
+            tags = sorted({table["keywords"][key] for key in row["keys"]})
+            for tag in tags:
+                heroes[(tag,)].add(name)
+            for triple in combinations(tags, 3):
+                skills[triple].add(row["name"])
+    return {
+        mode: tuple((tags, tuple(sorted(names))) for tags, names in index.items())
+        for mode, index in (("f1_keyword_hero", heroes), ("f1_keyword_skill", skills))
+    }
 
 
 def hide_names(text, names):
@@ -157,10 +187,7 @@ class OWGuessCatalog:
                         continue
                     if title in {"快速近身攻击", "近身攻击", "装填", "装弹", "切换武器", "蹲下", "跳跃", "互动", "取消"}:
                         continue
-                    answers = [title]
-                    short = re.sub(r"[（(].*?[）)]", "", title).strip()
-                    if short and short != title:
-                        answers.append(short)
+                    answers = skill_aliases(title)
                     clue = hide_names(description, names + answers)
                     if len(re.sub(r"[■\W]", "", clue)) < 10:
                         continue
@@ -185,6 +212,25 @@ class OWGuessCatalog:
             key = entry.get("clue") or entry.get("color") or entry.get("icon")
             owners.setdefault(key, set()).add(entry["name"])
         return [entry for entry in entries if len(owners[entry.get("clue") or entry.get("color") or entry.get("icon")]) == 1]
+
+    def pick_f1_question(self, mode):
+        pool = f1_question_pools()[mode]
+        if not pool:
+            raise ModuleError(error="ow_guess_resources_unavailable", message="F1 词条题库暂无可用题目。", status_code=503)
+        keywords, names = self.random.choice(pool)
+        labels = "、".join(f"「{tag}」" for tag in keywords)
+        if mode == "f1_keyword_hero":
+            clue = f"哪位英雄的武器或技能带有{labels}词条？\n回复任意一位英雄的名字或别名即可。"
+            aliases = hero_aliases
+        else:
+            clue = f"哪个技能同时带有{labels}这三个词条？\n回复任意一个技能名即可，武器、被动和终极技能也算。"
+            aliases = skill_aliases
+        items = [{"name": name, "aliases": aliases(name)} for name in names]
+        return {
+            "id": mode + "/" + "/".join(keywords), "clue": clue, "keywords": list(keywords),
+            "name": " / ".join(names), "names": list(names), "answer_items": items,
+            "answer_aliases": list(dict.fromkeys(a for item in items for a in item["aliases"])),
+        }
 
     def pick_hero_question(self, mode):
         entries = self.hero_questions(mode)

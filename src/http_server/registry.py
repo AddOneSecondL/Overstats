@@ -714,7 +714,7 @@ HTTP_UI_MODULE_SPECS: Tuple[HTTPUIModuleSpec, ...] = (
     HTTPUIModuleSpec(
         id="ow-guess",
         title="OW 猜一猜",
-        description="猜一猜：地图、头像三阶段提示，另含威能、描述、技能和代表色题，限时45秒。",
+        description="猜一猜支持地图、头像、威能、描述、技能、代表色、F1 词条和音频题，限时45秒。",
         json_endpoint="/api/v2/ow-guess/replies",
         image_endpoint="",
         requires_target=False,
@@ -724,7 +724,7 @@ HTTP_UI_MODULE_SPECS: Tuple[HTTPUIModuleSpec, ...] = (
                 "题型",
                 "question_type",
                 default="map_crop",
-                help_text="支持地图、英雄、技能和代表色题；答案仅供机器人结算使用。",
+                help_text="F1 词条题答出任意一个符合条件的名称即可。答案仅供机器人结算使用。",
                 options=(
                     HTTPUIFieldOption("map_crop", "地图局部 · 三阶段"),
                     HTTPUIFieldOption("map_blur", "地图模糊 · 三阶段"),
@@ -734,6 +734,8 @@ HTTP_UI_MODULE_SPECS: Tuple[HTTPUIModuleSpec, ...] = (
                     HTTPUIFieldOption("skill_description_hero", "技能描述猜英雄"),
                     HTTPUIFieldOption("skill_description_name", "技能描述猜技能名"),
                     HTTPUIFieldOption("hero_color", "代表色猜英雄"),
+                    HTTPUIFieldOption("f1_keyword_hero", "F1 词条猜英雄"),
+                    HTTPUIFieldOption("f1_keyword_skill", "F1 词条猜技能"),
                     HTTPUIFieldOption("map_music", "地图音乐 · 需安装扩展包"),
                     HTTPUIFieldOption("hero_conversation", "对话猜接话英雄 · 需安装扩展包"),
                     HTTPUIFieldOption("weapon_sfx", "听武器音效猜英雄 · 需安装扩展包"),

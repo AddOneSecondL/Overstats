@@ -47,6 +47,8 @@ class OWGuessModule:
             "skill_description_hero": ("技能描述", "技能猜英雄", "技能描述猜英雄", "8"),
             "skill_description_name": ("技能名", "技能描述猜技能", "技能描述猜技能名", "9"),
             "hero_color": ("颜色", "代表色", "英雄代表色", "颜色猜英雄", "10"),
+            "f1_keyword_hero": ("词条", "f1", "f1词条", "词条英雄", "英雄词条", "词条猜英雄", "f1英雄", "f1猜英雄", "f1词条猜英雄", "f1 词条猜英雄", "f1_hero", "11"),
+            "f1_keyword_skill": ("词条技能", "技能词条", "词条猜技能", "词条猜技能名", "f1技能", "f1猜技能", "f1词条猜技能", "f1 词条猜技能", "f1_skill", "12"),
             "weapon_sfx": ("武器", "武器音效", "武器音效猜英雄", "听武器音效猜英雄"),
             "skill_sfx": ("技能音效", "技能音效猜技能", "听技能音效猜技能"),
         }.items():
@@ -108,12 +110,15 @@ class OWGuessModule:
                 "reveal_replies": reveal_replies,
             })
         if not mode:
-            raise ModuleError(error="ow_guess_invalid_type", message="猜一猜支持地图局部、地图模糊、威能、头像、英雄描述、技能猜英雄、技能名、代表色、地图音乐、对话、武器音效和技能音效。", status_code=400)
-        text_only = mode in {"hero_description", "skill_description_hero", "skill_description_name"}
+            raise ModuleError(error="ow_guess_invalid_type", message="猜一猜支持地图局部、地图模糊、威能、头像、英雄描述、技能猜英雄、技能名、代表色、词条猜英雄、词条猜技能、地图音乐、对话、武器音效和技能音效。", status_code=400)
+        is_f1 = mode in {"f1_keyword_hero", "f1_keyword_skill"}
+        text_only = is_f1 or mode in {"hero_description", "skill_description_hero", "skill_description_name"}
         last_error = None
         for _ in range(3):
             if mode == "perk_icon_hero":
                 entry = self.catalog.pick_perk_question()
+            elif is_f1:
+                entry = self.catalog.pick_f1_question(mode)
             elif mode.startswith("map_"):
                 entry = self.catalog.pick_question()
             else:
@@ -132,8 +137,11 @@ class OWGuessModule:
         label = LABELS[mode]
         answer_hint = "提示：本题需回答完整的地图名＋小图名，不能只答主地图名。" if entry.get("requires_submap") else ""
         stages = [{"stage": i + 1, "at_seconds": i * 15, "replies": [{"type": "text", "data": f"{label} · 第{i + 1}/3张 · 剩余{45 - i * 15}秒" + (f"\n{answer_hint}" if answer_hint else "")}, img]} for i, img in enumerate(images)]
-        target = "地图名称" if mode.startswith("map_") else "技能名" if mode == "skill_description_name" else "英雄名"
-        prompt = f"{label}：请回复{target}，限时45秒。" + answer_hint
+        if is_f1:
+            prompt = f"{label} · 限时45秒"
+        else:
+            target = "地图名称" if mode.startswith("map_") else "技能名" if mode == "skill_description_name" else "英雄名"
+            prompt = f"{label}：请回复{target}，限时45秒。" + answer_hint
         if len(images) == 1:
             stages = [{"stage": 1, "at_seconds": 0, "replies": [{"type": "text", "data": prompt}, images[0]]}]
         if text_only:
@@ -157,13 +165,17 @@ class OWGuessModule:
         reveal_replies = [{"type": "text", "data": answer_text}]
         if mode in {"map_crop", "map_blur", "hero_crop"}:
             reveal_replies.append(reveal)
+        question = {"prompt_text": prompt, "media_kind": "text" if text_only else "image"}
+        answer = {"canonical": name, "aliases": entry.get("answer_aliases") or [name]}
+        if is_f1:
+            question["keywords"] = entry["keywords"]
+            answer.update(names=entry["names"], items=entry["answer_items"])
         return OWGuessOutput({
             "ok": True, "generated_at": datetime.now().isoformat(timespec="seconds"),
             "question_type": mode, "question_type_label": label,
             "question_id": str(entry.get("id") or entry.get("guid") or name),
             "recommended_wait_seconds": 45, "duration_seconds": 45, "stage_seconds": 15 if len(stages) > 1 else 0,
-            "question": {"prompt_text": prompt, "media_kind": "text" if text_only else "image"},
-            "answer": {"canonical": name, "aliases": entry.get("answer_aliases") or [name]},
+            "question": question, "answer": answer,
             "replies": stages[0]["replies"], "stages": stages,
             "reveal_replies": reveal_replies,
         })

@@ -157,6 +157,19 @@ Behavior notes:
 
 ## OW Guess API
 
+### F1 keyword questions
+
+Send either type to `POST /api/v2/ow-guess/replies`. Both are built-in, single-stage text questions with a 45-second timer.
+
+| `question_type` | `question.keywords` | Valid answers |
+| --- | --- | --- |
+| `f1_keyword_hero` | One F1 label | Any hero with that label on a weapon or ability, including hero aliases |
+| `f1_keyword_skill` | Three distinct F1 labels | Any weapon, ability, passive or ultimate with all three labels on the same F1 entry. Additional labels are allowed |
+
+`answer.names` lists all distinct matching names. Each object in `answer.items` contains a `name` and its `aliases` array. For compatibility, `answer.aliases` includes every accepted name and alias in a single array. Match any one entry. Use `answer.canonical` only for display.
+
+### General request and response
+
 Endpoint:
 
 - `POST /api/v2/ow-guess/replies`
@@ -226,7 +239,7 @@ Behavior notes:
 - The API does not send staged hints, sleep, or manage game state.
 - `hero_description` returns the full hint plan in `question.hint_steps`; bot plugins decide when to reveal each hint.
 - `replies` may contain `text`, `image`, or `audio` items.
-- `map_music` and `hero_description` recommend `60` seconds; other supported types recommend `30` seconds.
+- Use `recommended_wait_seconds` for the round timer. Both F1 question types return `45`.
 - `hero_icon`, `map_image`, and `hero_silhouette` rebuild their remote image candidate lists from `res/query_tool.json` on every service startup.
 - Local-only assets such as map music, ult voice, hero icon packs, and silhouette backgrounds are read from the optional external asset pack root configured by `OW_GUESS_ASSET_ROOT`.
 - The default optional install location is `<repo>/ow_guess_assets/`; the legacy sibling path `../ow_guess_assets` is still accepted for compatibility.

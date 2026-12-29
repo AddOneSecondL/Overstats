@@ -17,7 +17,8 @@ def image_reply(image):
 LABELS = {"map_crop": "地图局部", "map_blur": "地图模糊", "perk_icon_hero": "威能猜英雄",
           "hero_crop": "头像猜英雄", "hero_description": "英雄描述猜英雄",
           "skill_description_hero": "技能描述猜英雄", "skill_description_name": "技能描述猜技能名",
-          "hero_color": "代表色猜英雄"}
+          "hero_color": "代表色猜英雄",
+          "f1_keyword_hero": "F1 词条猜英雄", "f1_keyword_skill": "F1 词条猜技能"}
 
 
 def render_stages(path, mode, rng=None, entry=None):
