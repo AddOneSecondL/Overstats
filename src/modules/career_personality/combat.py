@@ -5,7 +5,7 @@ from collections import defaultdict
 from math import fsum, isclose
 
 from .mechanics import load_f1
-from .playstyle import MIN_HOURS, apply_playstyle
+from .playstyle import MIN_HOURS, SEASON_MIN_HOURS, apply_playstyle
 from .specialties import relative_delta
 from .titles import EVENT_LINES
 
@@ -249,35 +249,44 @@ def _tempo(hero, heroes, groups):
     return output
 
 
-def _specialty_context(hero, common):
-    """Connect observed skill rates to their own hero's matching per-ten total."""
+def _specialty_context(hero, common, seasonal):
+    """Compare each ability with the same hero's total in the same unit."""
     if hero["role_mismatch"]:
         return None
     personal = {r["axis"]: r["personal"] for r in common}
+    min_hours = SEASON_MIN_HOURS if seasonal else MIN_HOURS
     choices = []
     for row in hero["specialties"]:
-        rate = row.get("per_ten")
+        per_game = "per_ten" not in row and "per_game" in row
+        rate = row.get("per_game" if per_game else "per_ten")
+        totals = hero.get("per_game_totals", {}) if per_game else personal
         if rate is None or row.get("rate_caution") or row.get("unit_caution") or not row["skill"]:
             continue
         # Independent skill counters may register the same elimination. Compare
         # each one to the matching overall counter and never add these ratios.
         for axis, suffix in (("消灭", "消灭"), ("助攻", "助攻"), ("治疗", "治疗量")):
-            base = personal.get(axis)
-            if row["key"].endswith(suffix) and base and rate <= base:
+            base = totals.get(axis)
+            if not row["key"].endswith(suffix) or base is None:
+                continue
+            if seasonal and rate > base:
+                row["rate_caution"] = "该项高于同单位的英雄总量，不作为实战依据。"
+            elif base and rate <= base:
                 row["relative_to_hero"] = {"axis": axis, "personal": base,
+                                           "unit": "场均" if per_game else "每10分钟",
                                            "per_100": round(rate / base * 100, 2)}
-                break
-        if rate > 0:
+            break
+        if rate > 0 and not row.get("rate_caution"):
             line = EVENT_LINES.get((hero["name"], row["key"]))
-            if line and hero["hours"] >= MIN_HOURS and rate >= .01:
-                row["event"] = {"seconds_per_event": round(600 / rate, 2), "line": line}
+            per_ten = row.get("per_ten_from_games") if per_game else rate
+            if line and hero["hours"] >= min_hours and per_ten and per_ten >= .01:
+                row["event"] = {"seconds_per_event": round(600 / per_ten, 2), "line": line}
             choices.append(row)
     if not choices:
         return None
     return max(choices, key=lambda r: (bool(r["persona_tags"]), "event" in r))["key"]
 
 
-def analyze_combat(heroes, statistics, persona, total, focus=None):
+def analyze_combat(heroes, statistics, persona, total, focus=None, *, seasonal=False):
     _other_heroes(heroes, statistics)
     _win_rates(heroes)
     groups = defaultdict(list)
@@ -285,7 +294,7 @@ def analyze_combat(heroes, statistics, persona, total, focus=None):
         groups[r["hero"]].append(r)
     for h in heroes:
         h["measured"] = _measured(h, groups[h["name"]], persona["status"] == "ready")
-        h["spotlight_key"] = _specialty_context(h, groups[h["name"]])
+        h["spotlight_key"] = _specialty_context(h, groups[h["name"]], seasonal)
         h["benchmark_split"] = _benchmark_split(h, groups[h["name"]])
     return {
         "focus": focus, "pinned": bool(focus), "rollup": comparison_rollup(heroes, statistics),

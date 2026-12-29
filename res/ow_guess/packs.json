@@ -16,6 +16,22 @@
       "heroes": 53,
       "url": "https://github.com/AddOneSecondL/Overstats/releases/download/guess-packs-2026.10.19/hero-conversation-2026.10.19.1.zip",
       "sha256": "026c5637dadb2eafb6454c13dcc3c7300bf1b968d9bc31339e94f821d2c70940"
+    },
+    "weapon-sfx": {
+      "title": "听武器音效猜英雄",
+      "version": "2026.12.29.1",
+      "questions": 100,
+      "heroes": 55,
+      "url": "https://github.com/AddOneSecondL/Overstats/releases/download/guess-packs-2026.12.29/weapon-sfx-2026.12.29.1.zip",
+      "sha256": "6b5fb4c4cfa098edadf0ca892fe3288db33e3e356a999390ac357369578795e5"
+    },
+    "skill-sfx": {
+      "title": "听技能音效猜技能",
+      "version": "2026.12.29.1",
+      "questions": 213,
+      "heroes": 55,
+      "url": "https://github.com/AddOneSecondL/Overstats/releases/download/guess-packs-2026.12.29/skill-sfx-2026.12.29.1.zip",
+      "sha256": "ba9f903ebd909ae21f5f343a6d8531f1f16cf5b63301e627388baa8d7cefe49e"
     }
   }
 }

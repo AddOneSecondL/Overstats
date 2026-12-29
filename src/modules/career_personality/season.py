@@ -10,6 +10,7 @@ from ...client.apiclient import dashen_api_client
 from ..bnet_search import bnet_search_module
 from ..dashen_hero_treemap.requests import hero_queue_keys
 from ..dashen_profile.requests import get_live_dashen_season
+from ..dashen_stat_supplements import is_per_second_stat
 from ..dashen_summary.runtime.season_baseline import stat_values
 from ..dashen_summary.runtime.stat_reference import is_hero_avg_percent_stat
 from ..errors import ModuleError
@@ -18,6 +19,7 @@ from .averages import CORE_IDS
 
 
 _MODES = {"quick": "leisure", "competitive": "sport"}
+MIN_AVERAGE_GAMES = 5
 _FIELDS = {
     "消灭": ("kill", "aveKill"),
     "助攻": ("assist", "aveAssist"),
@@ -48,6 +50,41 @@ def _number(value):
     return result if not isinstance(value, bool) and math.isfinite(result) and result >= 0 else None
 
 
+def _core(values):
+    core = {}
+    for axis, aliases in _FIELDS.items():
+        for key in (CORE_IDS[axis], *aliases):
+            if key in values:
+                core[axis] = values[key]
+                break
+    return core
+
+
+def _averages(row, guid, games, seconds, labels, rates):
+    """Keep the reported match unit. Verify the time scale on this hero only."""
+    if not games or not games.is_integer() or not MIN_AVERAGE_GAMES <= games <= 999_999_999:
+        return {}
+    values = stat_values(row.get("statAveCount"))
+    if not values:
+        return {}
+    core = _core(values)
+    factor = games * 600 / seconds
+    shared = [k for k in core.keys() & rates.keys() if core[k] or rates[k]]
+    if not math.isfinite(factor) or any(
+            not math.isclose(core[k] * factor, rates[k], rel_tol=.01, abs_tol=.02) for k in shared):
+        return {}
+    items = []
+    for key, value in values.items():
+        label = labels.get((guid, key))
+        # The health-limit field in some builds is labelled as a count even
+        # though it carries a health amount. It cannot support an event claim.
+        if (not label or is_hero_avg_percent_stat(label) or is_per_second_stat(key)
+                or any(w in label for w in ("时间", "每", "平均", "场均", "单场", "系数", "生命值限制次数"))):
+            continue
+        items.append({"item_name": label, "item_value": value, "item_type": "per_game"})
+    return {"items": items, "totals": core, "per_ten_factor": factor if shared else None}
+
+
 def _convert(row, guid, seconds, tags, labels):
     """Use the same measurement units as the career engine, retaining sub-hour picks."""
     tag = tags.get(guid, {})
@@ -59,15 +96,12 @@ def _convert(row, guid, seconds, tags, labels):
         value = _number(row.get(key))
         if value is not None:
             simple.append({"item_name": name, "item_value": value})
-    # statAveCount, global summaries and recent matches have different units
-    # or populations. No fallback to them when a per-ten stat is missing.
     rates = stat_values(row.get("statPerTenMinCount"))
+    core = _core(rates)
     summary, special = [], []
-    for axis, aliases in _FIELDS.items():
-        value = next((rates[k] for k in (CORE_IDS[axis], *aliases) if k in rates), None)
-        if value is not None:
-            label = {"伤害": "对英雄伤害量", "治疗": "治疗量"}.get(axis, axis)
-            summary.append({"item_name": label, "item_type": 3, "item_value": value})
+    for axis, value in core.items():
+        label = {"伤害": "对英雄伤害量", "治疗": "治疗量"}.get(axis, axis)
+        summary.append({"item_name": label, "item_type": 3, "item_value": value})
     for key, value in rates.items():
         label = labels.get((guid, key))
         if not label or is_hero_avg_percent_stat(label):
@@ -75,6 +109,7 @@ def _convert(row, guid, seconds, tags, labels):
         special.append({"item_name": label, "item_type": 3, "item_value": value})
     return {"hero_id": guid, "hero_name": tag.get("name") or row.get("heroName") or guid,
             "hero_role_type": row.get("roleType") or tag.get("role"),
+            "season_averages": _averages(row, guid, games, seconds, labels, core),
             "simple_summary": simple, "summary": summary, "hero_specific_summary": special}
 
 
@@ -120,6 +155,9 @@ class SeasonReader:
             # Dashen defines an omitted season as current. Never walk back
             # to a previous season when this queue has no play time.
             payload = await self.client.query_count_info(identity.customer_token, queue, season=None)
+            # Some current-season endpoints require an explicit season number.
+            if isinstance(payload, dict) and str(payload.get("code")) == "100001":
+                payload = await self.client.query_count_info(identity.customer_token, queue, season=season)
         except (httpx.HTTPError, ValueError, TimeoutError):
             raise ModuleError("season_pool_unavailable", "本赛季英雄统计暂不可用。", 502) from None
         if (not isinstance(payload, dict) or str(payload.get("code")) != "0"

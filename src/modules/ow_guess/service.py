@@ -11,6 +11,14 @@ from .render import render_stages, LABELS
 from ..errors import ModuleError
 
 
+AUDIO_PACKS = {
+    "map_music": ("map-music", "地图音乐猜地图"),
+    "hero_conversation": ("hero-conversation", "对话猜接话英雄"),
+    "weapon_sfx": ("weapon-sfx", "听武器音效猜英雄"),
+    "skill_sfx": ("skill-sfx", "听技能音效猜技能"),
+}
+
+
 @dataclass(frozen=True)
 class OWGuessQuery:
     question_type: str = ""
@@ -39,19 +47,24 @@ class OWGuessModule:
             "skill_description_hero": ("技能描述", "技能猜英雄", "技能描述猜英雄", "8"),
             "skill_description_name": ("技能名", "技能描述猜技能", "技能描述猜技能名", "9"),
             "hero_color": ("颜色", "代表色", "英雄代表色", "颜色猜英雄", "10"),
+            "weapon_sfx": ("武器", "武器音效", "武器音效猜英雄", "听武器音效猜英雄"),
+            "skill_sfx": ("技能音效", "技能音效猜技能", "听技能音效猜技能"),
         }.items():
             aliases.update({name: key for name in (*names, key)})
         aliases.update({"地图局部": "map_crop", "地图模糊": "map_blur", "威能图标猜英雄": "perk_icon_hero"})
         from .packs import questions
-        music_questions = await asyncio.to_thread(questions, "map_music")
-        conversation_questions = await asyncio.to_thread(questions, "hero_conversation")
         aliases.update({key: "map_music" for key in ("音乐", "地图音乐", "听歌猜地图", "map_music")})
         aliases.update({key: "hero_conversation" for key in ("对话", "英雄对话", "接话", "猜接话英雄", "hero_conversation")})
-        available = tuple(LABELS) + (("map_music",) if music_questions else ()) + (("hero_conversation",) if conversation_questions else ())
-        mode = self.random.choice(available) if value in ("", "随机", "random") else aliases.get(value)
-        if mode in {"map_music", "hero_conversation"}:
-            pool = music_questions if mode == "map_music" else conversation_questions
-            pack_id, label = ("map-music", "地图音乐猜地图") if mode == "map_music" else ("hero-conversation", "对话猜接话英雄")
+        mode = aliases.get(value)
+        pool = None
+        if value in ("", "随机", "random"):
+            pools = await asyncio.to_thread(lambda: {k: questions(k) for k in AUDIO_PACKS})
+            mode = self.random.choice(tuple(LABELS) + tuple(k for k, pool in pools.items() if pool))
+            pool = pools.get(mode)
+        elif mode in AUDIO_PACKS:
+            pool = await asyncio.to_thread(questions, mode)
+        if mode in AUDIO_PACKS:
+            pack_id, label = AUDIO_PACKS[mode]
             if not pool:
                 raise ModuleError(error="ow_guess_pack_missing", message=f"未安装{label}扩展包，请在服务器执行 python packs.py install {pack_id}。", status_code=400)
             entry = self.random.choice(pool)
@@ -61,6 +74,17 @@ class OWGuessModule:
                 answer_name = " / ".join(map_names)
                 answer_text = "答案：" + answer_name + ("\n以上地图共用此主题，任意一张均算正确。" if len(map_names) > 1 else "")
                 prompt = "地图音乐猜地图：听音频回复地图名称，限时45秒。"
+            elif mode == "weapon_sfx":
+                answer_name = entry["hero"]
+                answer_text = f"答案是{answer_name}（{entry['action']}）"
+                prompt = f"{label}，请回复英雄名，限时45秒。"
+            elif mode == "skill_sfx":
+                names = entry["skills"]
+                answer_name = " / ".join(names)
+                answer_text = f"答案是{entry['hero']}的{answer_name}"
+                if len(names) > 1:
+                    answer_text += "\n这些技能共用音效，答对任意一个即可。"
+                prompt = f"{label}，请回复技能名，限时45秒。"
             else:
                 answer_name = entry["reply_hero"]
                 answer_text = f"答案：{answer_name}\n{entry['prompt_hero']}：{entry['prompt_text']}\n{answer_name}：{entry['reply_text']}"
@@ -84,7 +108,7 @@ class OWGuessModule:
                 "reveal_replies": reveal_replies,
             })
         if not mode:
-            raise ModuleError(error="ow_guess_invalid_type", message="猜一猜支持地图局部、地图模糊、威能、头像、英雄描述、技能猜英雄、技能名、代表色、地图音乐和对话。", status_code=400)
+            raise ModuleError(error="ow_guess_invalid_type", message="猜一猜支持地图局部、地图模糊、威能、头像、英雄描述、技能猜英雄、技能名、代表色、地图音乐、对话、武器音效和技能音效。", status_code=400)
         text_only = mode in {"hero_description", "skill_description_hero", "skill_description_name"}
         last_error = None
         for _ in range(3):

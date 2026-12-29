@@ -193,15 +193,14 @@ def _best_comparison(best, evaluated):
 def select_awards(records, history):
     best, breakthrough, session_progress = None, None, None
     evaluated = []
-    for record in records:
+    # Keep every timeline record, but exclude estimates from awards and comparisons.
+    eligible = [r for r in records if not r.get("provisional") and r.get("match_score") is not None]
+    history = [r for r in history if not r.get("provisional")]
+    for record in eligible:
         # History can explain a breakthrough, never replace the match score.
-        score = record.get("match_score")
-        if score is None:
-            continue
+        score = record["match_score"]
         candidate = dict(record, score=score, source="match")
         evaluated.append(candidate)
-        if record.get("provisional"):
-            continue
         if best is None or score > best["score"]:
             best = candidate
         if not record.get("single_hero"):
@@ -221,7 +220,7 @@ def select_awards(records, history):
                 candidate = dict(record, score=score, evidence=evidence, sample_count=record["season_baseline"]["sample_count"], source="season")
                 if breakthrough is None or score > breakthrough["score"]:
                     breakthrough = candidate
-            refs = [r for r in records if r.get("single_hero") and r["hero_guid"] == record["hero_guid"]
+            refs = [r for r in eligible if r.get("single_hero") and r["hero_guid"] == record["hero_guid"]
                     and r["mode"] == record["mode"] and r["timestamp"] < record["timestamp"]]
             local_result = compare(record, refs, 3)
             if local_result and local_result[0] > 55:

@@ -181,7 +181,9 @@ curl http://127.0.0.1:18080/healthz
 
 ## 扩展包使用方法
 
-扩展包提供猜一猜的可选资源，支持地图音乐和英雄对话。音频存放在 GitHub Release 附件中，不会随 `git clone` 或 `git pull` 下载。
+猜一猜支持地图音乐、英雄对话、武器音效和技能音效四种可选扩展包。音频独立安装，不会随 `git clone` 或 `git pull` 下载。
+
+安装本地音效包后，选择 `weapon_sfx`（听武器音效猜英雄）或 `skill_sfx`（听技能音效猜技能）。前者接受英雄名及别名，后者接受技能名。共用音效的技能会在揭晓时列出，答对任意一个即可。
 
 在项目根目录执行：
 
@@ -194,6 +196,10 @@ python packs.py install map-music
 
 # 英雄对话：播放前一句，猜接话英雄
 python packs.py install hero-conversation
+
+# 听武器音效猜英雄和听技能音效猜技能，可单独安装
+python packs.py install weapon-sfx
+python packs.py install skill-sfx
 
 # 使用代理下载（替换为服务器可访问的代理地址）
 python packs.py install map-music --proxy http://127.0.0.1:7890
@@ -208,7 +214,7 @@ python packs.py update map-music
 python packs.py uninstall map-music
 ```
 
-扩展包版本和下载地址由 `res/ow_guess/packs.json` 管理。更新前先执行 `git pull` 获取最新清单，再执行更新命令。安装会校验资源完整性，安装失败时保留原版本。
+在线扩展包的版本和下载地址由 `res/ow_guess/packs.json` 管理。更新程序和清单后，执行 `python packs.py update` 更新已安装的包。离线安装可在安装命令后追加 `--source 文件路径`。安装失败时保留原版本。
 
 使用 `ow猜一猜 对话`（也支持 `接话`、`英雄对话`）开始对话题，限时 45 秒，揭晓时显示双方台词。未安装对应扩展包时不会随机抽到此题型。
 

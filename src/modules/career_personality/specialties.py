@@ -146,11 +146,14 @@ def _read_item(item):
     return ("reported" if name.startswith(("平均", "场均")) else "total"), value
 
 
-def collect_specialties(raw, hero, relevant_tags):
+def collect_specialties(raw, hero, relevant_tags, *, averages=None):
     """Group a single hero's records without turning rounded hours into a rate."""
     groups = {}
-    for item in rows(raw.get("hero_specific_summary")):
-        read = _read_item(item)
+    # Only the season adapter can supply these rows. Unqualified career
+    # averages do not have a known denominator.
+    for item in [*rows(raw.get("hero_specific_summary")), *rows((averages or {}).get("items"))]:
+        is_game = averages and item.get("item_type") == "per_game"
+        read = ("per_game", item["item_value"]) if is_game else _read_item(item)
         if not read:
             continue
         kind, value = read
@@ -160,6 +163,13 @@ def collect_specialties(raw, hero, relevant_tags):
             continue
         row = groups.setdefault(key, {"key": key, "label": _PREFIX.sub("", label),
                                       "sources": {}, "conflicts": [], "skill": _link_skill(hero, key)})
+        if is_game and "per_ten" in row:
+            # A corroborated second unit can be displayed alongside its peers,
+            # but the direct per-ten reading always owns the vote.
+            factor = averages.get("per_ten_factor")
+            if not factor or row["per_ten"] is None or not math.isclose(
+                    value * factor, row["per_ten"], rel_tol=.01, abs_tol=.02):
+                continue
         if kind in row and row[kind] != value:
             if kind not in row["conflicts"]:
                 row["conflicts"].append(kind)
@@ -169,7 +179,17 @@ def collect_specialties(raw, hero, relevant_tags):
         row["sources"][kind] = label
         if kind == "per_ten":
             row["label"] = key if label != _PREFIX.sub("", label) else label
+    kept = []
     for row in groups.values():
+        if "per_game" in row:
+            if "per_ten" not in row and not row["skill"] and row["key"] != "拯救玩家":
+                continue
+            factor = averages.get("per_ten_factor")
+            if factor and "per_ten" not in row and row["per_game"] is not None:
+                scaled = row["per_game"] * factor
+                if math.isfinite(scaled):
+                    row["per_ten_from_games"] = scaled
+        kept.append(row)
         if hero["name"] == "半藏" and row["key"] == "竜消灭":
             row["label"] = "“竜”消灭"
         if row["key"].startswith(("平均", "场均")):
@@ -184,7 +204,7 @@ def collect_specialties(raw, hero, relevant_tags):
             row["rate_caution"] = "每10分钟值显示为零，另有正值记录，可能有取整或口径差异。"
         if row.get("peak") == 0 and ((row.get("total") or 0) > 0 or (row.get("per_ten") or 0) > 0):
             row["peak_caution"] = "单场峰值显示为零，另有正值记录，图片省略该峰值。"
-    return sorted(groups.values(), key=lambda r: (
+    return sorted(kept, key=lambda r: (
         r.get("per_ten") is None, bool(r.get("rate_caution")), not bool(r["persona_tags"]),
         not bool(r["skill"]), r.get("total") is None,
     ))

@@ -32,14 +32,31 @@ def _specialties(data, hero):
     """Select only rows with compatible units, with at most three per hero."""
     rows = [r for r in hero["specialties"] if not r.get("rate_caution") and not r.get("unit_caution")]
     chosen = [r for r in rows if r.get("per_ten") is not None and r["per_ten"] > 0]
-    field = "per_ten" if chosen else "total"
+    field = "per_ten"
+    games = [r for r in rows if (r.get("per_game") or 0) > 0]
+    if games and (not chosen or sum(bool(r["skill"]) for r in games) > sum(bool(r["skill"]) for r in chosen)):
+        field = "per_game"
+        chosen = games
     if not chosen:
+        field = "total"
         chosen = [r for r in rows if (r.get("total") or 0) > 0]
     if not chosen:
         field = "peak"
         chosen = [r for r in rows if (r.get("peak") or 0) > 0 and not r.get("peak_caution")]
     evidence = data["persona"].get("playstyle", {}).get("evidence", ())
     linked = {m["skill_id"] for m in evidence if m.get("skill_id")}
+    if field == "per_game":
+        primary = (hero.get("season_style") or {}).get("metric") or {}
+        favored = ("助攻", "治疗") if hero["role"] == "支援" else ("消灭",)
+        chosen.sort(key=lambda r: (r["key"] != primary.get("key"),
+                                   (r["skill"] or {}).get("id") not in linked, not r["skill"],
+                                   r.get("relative_to_hero", {}).get("axis") not in favored,
+                                   -r.get("relative_to_hero", {}).get("per_100", 0), not r.get("event"), r["key"]))
+        # Avoid three variants of the same ability crowding out the rest of a kit.
+        distinct = {}
+        for r in chosen:
+            distinct.setdefault((r["skill"] or {}).get("id"), r)
+        return list(distinct.values())[:3], field
     contrast = (hero.get("skill_contrast") or {}).get("label")
     chosen.sort(key=lambda r: ((r.get("skill") or {}).get("id") not in linked, r["label"] != contrast,
                                 (r.get("sample_mean") or {}).get("delta_pct") is None,
@@ -47,13 +64,21 @@ def _specialties(data, hero):
     return chosen[:3], field
 
 
-def _line(hero, skills):
+def _line(hero, skills, decision=None):
+    if decision and decision.get("key") == "skill" and decision["hero"] == hero["name"]:
+        first, *extra = decision["evidence"]
+        if first.get("minimum"):
+            return f'{decision["title"]}  ·  每 10 分钟{first["label"]} {_fmt(first["value"], 2)} 次'
+        if extra and extra[0]["unit"] == "%":
+            return f'{decision["title"]}  ·  {first["label"]}{extra[0]["label"]} {_pct(extra[0]["value"])}'
     event = next((r["event"] for r in skills if r.get("event")), None)
     if event:
         seconds = event["seconds_per_event"]
         amount = f"{_fmt(seconds / 60)} 分钟" if seconds >= 60 else f"{_fmt(seconds)} 秒"
         return f'平均每 {amount}{event["line"]}'
     share = next((r for r in skills if r.get("relative_to_hero")), None)
+    if skills and all(r.get("per_game") and r.get("relative_to_hero") for r in skills):
+        share = None
     if share:
         ratio = share["relative_to_hero"]
         return f'{share["label"]}占总{ratio["axis"]}的 {_pct(ratio["per_100"])}'
@@ -76,7 +101,8 @@ def _header(s, data, hero, skills, palette):
     s.portrait(hero, 901, 34, 167)
     prefix = "模拟数据    /    " if data.get("is_demo") else ""
     name = " ".join(str(data["display_name"]).split())
-    line = _line(hero, skills)
+    decision = data["persona"].get("playstyle") if data.get("scope") == "season" else None
+    line = _line(hero, skills, decision)
     top = 27 if line else 51
     s.fit(LEFT, top, f'{prefix}{name}    /    {data["mode_label"]}', 770,
           size=23, color="#D6E3F4", bold=True)
@@ -136,10 +162,16 @@ def _metrics(s, y, common, bar):
 def _skills(s, y, skills, field, bar):
     comparable = field == "per_ten" and any(
         (r.get("sample_mean") or {}).get("delta_pct") is not None for r in skills)
-    columns = [{"per_ten": "每 10 分钟", "total": "累计", "peak": "单场最多"}[field]]
+    columns = [{"per_ten": "每 10 分钟", "per_game": "场均", "total": "累计", "peak": "单场最多"}[field]]
     has_best = field != "peak" and any(r.get("peak") and not r.get("peak_caution") for r in skills)
+    parts = {r.get("relative_to_hero", {}).get("axis") for r in skills}
+    shares = field == "per_game" and len(parts) == 1 and None not in parts
     if comparable:
         columns += ["样本均值（条）", "差距"]
+    elif shares:
+        axis = next(iter(parts))
+        note = "（可重叠）" if axis in ("消灭", "助攻") and len(skills) > 1 else ""
+        columns += ["占总" + axis + note]
     elif has_best:
         columns += ["单场最多"]
     rows = []
@@ -150,6 +182,8 @@ def _skills(s, y, skills, field, bar):
             delta = sample.get("delta_pct")
             label = f'{_fmt(sample["value"], 2)}（{sample["sample_count"]}）' if delta is not None else "—"
             values += [(label, MUTED), _gap(delta)]
+        elif shares:
+            values.append((_pct(r["relative_to_hero"]["per_100"]), INK))
         elif has_best:
             peak = None if r.get("peak_caution") else r.get("peak")
             values.append((_fmt(peak, 2), MUTED))

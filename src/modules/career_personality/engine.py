@@ -254,7 +254,7 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
     if seasonal:
         report_notes.extend([
             "本赛季按所选预设职责模式的出场秒数汇总，每位英雄按一类机制计入一次。",
-            "技能标签表示英雄具备的工具。个人实战仅取本赛季每 10 分钟记录，不补入生涯雷达。",
+            "技能标签表示英雄具备的工具。实战取本赛季每 10 分钟和场均特色记录，同一项优先用每 10 分钟值。",
         ])
     else:
         report_notes.extend([
@@ -280,10 +280,13 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
         radar = {} if seasonal else indexed_radar(raw)
         hero["record"] = basic_record(raw)
         hero["objective_seconds"] = objective_times(raw)
-        hero["specialties"] = collect_specialties(raw, hero, relevant_tags)
+        averages = raw.get("season_averages") if seasonal else None
+        if averages:
+            hero["per_game_totals"] = averages["totals"]
+        hero["specialties"] = collect_specialties(raw, hero, relevant_tags, averages=averages)
         hero["radar_axes"] = radar_axes(radar)
         statistics.extend(_statistics(raw, hero, radar))
-    combat = analyze_combat(heroes, statistics, persona, total, focus=focus)
+    combat = analyze_combat(heroes, statistics, persona, total, focus=focus, seasonal=seasonal)
     combat["role_radar"] = [] if seasonal else role_radar(role_charts, dimensions["roles"]["hours"])
     combat["sample"] = sample_info()
     result = {"ok": True, "schema_version": 1, "is_demo": False, "data_source": "mini_program",

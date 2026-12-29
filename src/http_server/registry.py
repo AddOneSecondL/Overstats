@@ -736,6 +736,8 @@ HTTP_UI_MODULE_SPECS: Tuple[HTTPUIModuleSpec, ...] = (
                     HTTPUIFieldOption("hero_color", "代表色猜英雄"),
                     HTTPUIFieldOption("map_music", "地图音乐 · 需安装扩展包"),
                     HTTPUIFieldOption("hero_conversation", "对话猜接话英雄 · 需安装扩展包"),
+                    HTTPUIFieldOption("weapon_sfx", "听武器音效猜英雄 · 需安装扩展包"),
+                    HTTPUIFieldOption("skill_sfx", "听技能音效猜技能 · 需安装扩展包"),
                     HTTPUIFieldOption("random", "随机"),
                 ),
             ),

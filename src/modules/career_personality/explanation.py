@@ -121,7 +121,7 @@ def _card_details(hero, readings, statistics, *, preferred_skill=None):
     # A fraction is more informative with its actual base, especially on a
     # finishing card (e.g. 14.75 final blows out of 22.6 eliminations).
     share = next((r for r in readings if r.get("unit") == "%" and r.get("denominator")), None)
-    if share:
+    if share and not any(r["unit"].endswith("/场") for r in readings):
         axis = {"占总治疗": "治疗", "占总助攻": "助攻"}.get(share["label"], "消灭")
         add(axis, share["denominator"], "点" if axis == "治疗" else "次")
 

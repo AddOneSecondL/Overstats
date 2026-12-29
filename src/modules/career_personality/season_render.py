@@ -5,7 +5,7 @@ from math import fsum, isclose
 
 from PIL import Image
 
-from .render import (INK, MUTED, WIDTH, _Surface, _duration, _extra_stat, _fmt,
+from .render import (INK, MUTED, WIDTH, _Surface, _duration,
                      _header, _hero_mark, _pct, _reading_text)
 
 COLORS = {
@@ -39,14 +39,30 @@ def _contributors(s, group, by_name, x, step):
 
 def _plot_groups(groups, by_name):
     """Within a single style, show the heroes' own shares of play time."""
-    if len(groups) == 1 and len(by_name) > 1 and groups[0]["style"] != "未归类":
-        groups = [{"style": groups[0]["style"], "label": name, "hours": h["hours"], "heroes": [name]}
-                  for name, h in by_name.items()]
+    if len(groups) != 1 or len(by_name) <= 1 or groups[0]["style"] == "未归类":
+        return groups
+    groups = [{"style": groups[0]["style"], "label": name, "hours": h["hours"], "heroes": [name]}
+              for name, h in by_name.items()]
     if len(groups) <= 4:
         return groups
     tail = {n for g in groups[3:] for n in g["heroes"]}
     return [*groups[:3], {"style": "其他", "hours": fsum(g["hours"] for g in groups[3:]),
                           "heroes": [name for name in by_name if name in tail]}]
+
+
+def _compact_group(s, i, group, share, by_name):
+    """Two rows keep a fourth major style visible even in a wide pool."""
+    x, y = 54 + 340 * (i % 3), 583 + 55 * (i // 3)
+    color = COLORS[group["style"]]
+    s.box((x, y - 7, x + 14, y + 7), color, 4)
+    s.text(x + 24, y, group["style"], 24, INK, True, anchor="lm")
+    s.fit(x + 204, y, share, 79, size=25, color=color, bold=True, anchor="rm")
+    names = group["heroes"]
+    shown = names[:2] if len(names) > 3 else names
+    for offset, name in enumerate(shown):
+        s.portrait(by_name[name], x + 215 + offset * 32, y - 19, 38)
+    if len(shown) < len(names):
+        s.fit(x + 291, y, f"+{len(names) - len(shown)}", 38, size=20, color=MUTED, anchor="lm")
 
 
 def _breakdown(s, data, accent, by_name):
@@ -55,7 +71,8 @@ def _breakdown(s, data, accent, by_name):
     roles = data["dimensions"]["roles"]
     roles_text = "     ".join(f'{role} {_percent(100 * roles["hours"][role] / total)}'
                               for role in ("重装", "输出", "支援") if roles["hours"].get(role))
-    s.box((0, 440, WIDTH, ROWS_TOP), "#FFFFFF", 0)
+    bottom = ROWS_TOP + (55 if len(groups) > 6 else 0)
+    s.box((0, 440, WIDTH, bottom), "#FFFFFF", 0)
     s.box((54, 469, 63, 501), accent, 3)
     label = (groups[0]["style"] + " 100%" if len(groups) == 1 and len(by_name) > 1
              and groups[0]["style"] != "未归类" else "按出场时长")
@@ -74,6 +91,9 @@ def _breakdown(s, data, accent, by_name):
             gap = 3 if i and "label" in group and end - x > 5 else 0
             s.box((x + gap, 527, end - 1, 546), COLORS[style], 0)
         share = _percent(100 * hours / total)
+        if len(groups) > 4:
+            _compact_group(s, i, group, share, by_name)
+            continue
         x = 54 + round(i * step)
         s.box((x, 575, x + 14, 589), COLORS[style], 4)
         title = group.get("label", style)
@@ -86,32 +106,35 @@ def _breakdown(s, data, accent, by_name):
         hero = data["heroes"][0]
         info = hero["season_style"]
         if info:
-            weapon = info["weapon"]
             for x, title, value in [(392, "职责", hero["subrole"] + hero["role"]),
-                                    (724, "武器", weapon["source"] + " · " + weapon["tag"])]:
+                                    (724, "武器", info["weapon_caption"])]:
                 s.text(x, 582, title, 25, INK, True, anchor="lm")
                 s.fit(x, 631, value, 332, size=23, minimum=18, color=MUTED, anchor="lm")
 
 
-def _title_evidence(s, readings, y, ink):
-    """Keep the actual trigger visible when playstyle takes over the title."""
+def _lines(info):
+    """Keep the trigger and its unit visible even on a card with mixed sources."""
+    readings = info.get("evidence")
+    if not readings:
+        return info.get("metrics", [])
     first = readings[0]
     if first.get("minimum") is not None:
-        lines = [_reading_text(first), ("称号门槛", _fmt(first["minimum"], 2) + " 次")]
-    elif first["unit"] == "%":
-        lines = [(r["label"].removesuffix("占比"), f'{_fmt(r["numerator"], 2)} 次 · {_pct(r["value"])}')
-                 for r in readings if r["unit"] == "%"]
-        if len(lines) == 1:
-            lines.insert(0, ("总消灭", _fmt(first["denominator"], 2) + " 次"))
-    else:
-        lines = [_reading_text(r) for r in readings]
-    for (label, value), mid in zip(lines, (y - 21, y + 21)):
+        return [first, {"label": "称号门槛", "value": first["minimum"], "unit": first["unit"]}]
+    return readings[:2]
+
+
+def _measurements(s, readings, y, ink, explicit):
+    mids = (y,) if len(readings) == 1 else (y - 21, y + 21)
+    for reading, mid in zip(readings, mids):
+        label, value = _reading_text(reading)
+        if explicit and "/" in reading["unit"]:
+            value += "/场" if reading["unit"].endswith("/场") else "/10分"
         width = min(202, s.width(value, 24, True) + 4)
         s.fit(707, mid, label, 346 - width, size=23, minimum=18, color=MUTED, anchor="lm")
         s.fit(1065, mid, value, width, size=24, color=ink, bold=True, anchor="rm")
 
 
-def _item(s, h, y, ink):
+def _item(s, h, y, ink, explicit):
     info = h.get("season_style") or {}
     _hero_mark(s, h, y)
     s.line(308, y - 32, 308, y + 32, "#D7E1ED")
@@ -119,38 +142,39 @@ def _item(s, h, y, ink):
     s.box((337, y - 26, 350, y - 13), COLORS[style], 3)
     s.text(362, y - 21, style, 26, INK, True, anchor="lm")
     if info:
-        skill = info["skill"]
-        s.fit(336, y + 21, skill["source"] + " · " + skill["tag"], 323,
+        s.fit(336, y + 21, info["skill_caption"], 323,
               size=23, minimum=19, color=MUTED, anchor="lm")
     s.line(681, y - 32, 681, y + 32, "#D7E1ED")
-    metric = info.get("metric")
-    if info.get("evidence"):
-        _title_evidence(s, info["evidence"], y, ink)
-    elif metric:
-        _extra_stat(s, h, metric, 707, 1065, y, ink)
+    readings = _lines(info)
+    if readings:
+        _measurements(s, readings, y, ink, explicit)
     elif info:
-        weapon = info["weapon"]
-        s.fit(707, y - 21, weapon["source"], 350, size=25, bold=True, anchor="lm")
-        s.fit(707, y + 21, "武器 · " + weapon["tag"], 350, size=23, color=MUTED, anchor="lm")
+        s.fit(707, y, info["weapon_caption"], 350, size=24, color=MUTED, anchor="lm")
 
 
 def render_season_card(data, hero, palette):
     pool = data["season_pool"]
     by_name = {h["name"]: h for h in data["heroes"]}
     picks = [by_name[name] for name in pool["examples"]]
-    height = ROWS_TOP + 72 + len(picks) * 104
+    top = ROWS_TOP + (55 if len(pool["groups"]) > 6 else 0)
+    height = top + 72 + len(picks) * 104
     s = _Surface(height=height)
     _header(s, data, data["persona"], hero, palette)
     _breakdown(s, data, palette[1], by_name)
-    s.box((0, ROWS_TOP, WIDTH, height), "#EFF4FA", 0)
-    s.text(54, ROWS_TOP + 34, "代表英雄", 23, MUTED, anchor="lm")
-    s.text(336, ROWS_TOP + 34, "打法与技能", 23, MUTED, anchor="lm")
-    has_rates = [bool(info and (info["metric"] or info.get("evidence")))
-                 for info in (h["season_style"] for h in picks)]
-    heading = "每 10 分钟" if all(has_rates) else "武器特点" if not any(has_rates) else "每 10 分钟或武器特点"
-    s.text(1065, ROWS_TOP + 34, heading, 23, MUTED, anchor="rm")
+    s.box((0, top, WIDTH, height), "#EFF4FA", 0)
+    s.text(54, top + 34, "代表英雄", 23, MUTED, anchor="lm")
+    s.text(336, top + 34, "打法与技能", 23, MUTED, anchor="lm")
+    rows = [_lines(h["season_style"] or {}) for h in picks]
+    units = {m["unit"].split("/")[-1] for row in rows for m in row if "/" in m["unit"]}
+    explicit = len(units) > 1 or not all(rows)
+    heading = "实战数据" if any(rows) else "武器特点"
+    if not explicit and units:
+        heading = "场均实战" if "场" in units else "每 10 分钟"
+    elif any(rows) and not all(rows):
+        heading = "实战数据与武器"
+    s.text(1065, top + 34, heading, 23, MUTED, anchor="rm")
     for i, pick in enumerate(picks):
-        y = ROWS_TOP + 59 + 104 * i
+        y = top + 59 + 104 * i
         s.line(54, y, 1065, y, "#D7E1ED")
-        _item(s, pick, y + 52, palette[2])
+        _item(s, pick, y + 52, palette[2], explicit)
     return s.image.resize((WIDTH, height), Image.Resampling.LANCZOS)

@@ -13,6 +13,7 @@ from .mechanics import match_styles
 from .titles import EVENT_TITLES, HERO_LINES, KIT_LINES, PLAY_TITLES, SKILL_TITLES
 
 MIN_HOURS = 5
+SEASON_MIN_HOURS = 2
 MIN_SHARE = .20
 MIN_LOCAL_RECORDS = 10
 # Dampen large percentages from nearly-zero baselines before comparing axes.
@@ -146,9 +147,10 @@ def _skill_fraction(hero, row):
 
 
 def _skills(hero):
-    """Require an actual per-ten row linked to one F1 skill; ignore totals and peaks."""
+    """Link one F1 skill to a measured event rate or a same-unit fraction."""
     for r in hero["specialties"]:
-        rate = r.get("per_ten")
+        per_game = "per_ten" not in r and "per_game" in r
+        rate = r.get("per_game" if per_game else "per_ten")
         if not rate or not r.get("skill") or r.get("rate_caution") or r.get("unit_caution"):
             continue
         key = (hero["name"], r["key"])
@@ -156,20 +158,24 @@ def _skills(hero):
         if not event and not fraction:
             continue
         label = r["label"]
-        unit = "点/10分钟" if label.endswith("治疗量") else "次/10分钟"
+        unit = ("点" if label.endswith("治疗量") else "次") + ("/场" if per_game else "/10分钟")
         metric = _metric(label, rate, unit, skill=r["skill"]["name"], skill_id=r["skill"]["id"])
-        sample = r.get("sample_mean") or {}
+        sample = {} if per_game else r.get("sample_mean") or {}
         # Mixed records may corroborate a substantial personal share. A large
         # percentage against a small base cannot create a specialty on its own.
         reliable = (sample.get("status") == "comparable" and sample["sample_count"] >= MIN_LOCAL_RECORDS
                     and sample["value"] >= 1 and sample["delta_pct"] >= 25)
-        if event and rate >= event[0]:
-            evidence = [{**metric, "counter": r["key"], "minimum": event[0]}]
+        event_rate = r.get("per_ten_from_games") if per_game else rate
+        if event and event_rate and event_rate >= event[0]:
+            trigger = {**metric, "counter": r["key"], "minimum": event[0]}
+            if per_game:
+                trigger.update(unit="次/10分钟", value=event_rate, basis="statAveCount", per_game=rate)
+            evidence = [trigger]
             if r.get("total") and "total" not in r["conflicts"]:
                 evidence.append(_metric("生涯累计", r["total"], "次"))
             elif r.get("peak") and not r.get("peak_caution"):
                 evidence.append(_metric("单场最多", r["peak"], "次"))
-            yield _pick("skill", .97 + .03 * min(1, rate / event[0] - 1), evidence,
+            yield _pick("skill", .97 + .03 * min(1, event_rate / event[0] - 1), evidence,
                         f"每 10 分钟{label}至少 {event[0]} 次。", custom=event[1:])
         part = r.get("relative_to_hero")
         if not fraction or not part or part["personal"] < (1000 if part["axis"] == "治疗" else 5):
@@ -227,14 +233,15 @@ def _wording(hero, key, custom):
     return PLAY_TITLES[key][hero["role"]], None
 
 
-def _decision(heroes, axes, rows, roles=()):
-    """A hero contributes at most once. Require a substantial share of the career."""
+def _decision(heroes, axes, rows, roles=(), *, seasonal=False):
+    """One vote per hero. Season-wide representativeness is checked in season_pool."""
     total = fsum(h["hours"] for h in heroes)
+    min_hours = SEASON_MIN_HOURS if seasonal else MIN_HOURS
     fits = _kit_fits(axes)
     votes = defaultdict(list)
     observed = False
     for hero in heroes:
-        if (hero["hours"] < MIN_HOURS or hero["role_mismatch"] or not hero["tagged"]
+        if (hero["hours"] < min_hours or hero["role_mismatch"] or not hero["tagged"]
                 or not hero["role"]):
             continue
         common = rows[hero["name"]]
@@ -254,7 +261,7 @@ def _decision(heroes, axes, rows, roles=()):
     ranking = []
     for (role, key, custom, _), entries in votes.items():
         hours = fsum(h["hours"] for _, h, _, _ in entries)
-        if hours < total * MIN_SHARE:
+        if not seasonal and hours < total * MIN_SHARE:
             continue
         score = fsum(p for p, _, _, _ in entries)
         ranking.append((score, hours, role, key, custom, entries))
@@ -310,7 +317,8 @@ def apply_playstyle(data):
         rows[row["hero"]][row["axis"]] = row
     heroes = data["heroes"]
     combat = data["combat"]
-    choice = _decision(heroes, p["evidence"], rows, combat.get("role_radar", ()))
+    seasonal = data.get("scope") == "season"
+    choice = _decision(heroes, p["evidence"], rows, combat.get("role_radar", ()), seasonal=seasonal)
     p["playstyle"] = choice
     p["cover_hero"] = p["anchors"][0]
     if choice["status"] == "matched":
@@ -325,7 +333,7 @@ def apply_playstyle(data):
         saved = alternate.setdefault("pool_match", {k: alternate[k] for k in ("title", "quote")})
         alternate.update(saved)
         rest = [h for h in heroes if h["name"] != alternate["excluded_hero"]]
-        alt = _decision(rest, alternate["axes"], rows)
+        alt = _decision(rest, alternate["axes"], rows, seasonal=seasonal)
         alternate["playstyle"] = alt
         if alt["status"] == "matched":
             alternate.update(title=alt["title"], quote=alt["quote"])

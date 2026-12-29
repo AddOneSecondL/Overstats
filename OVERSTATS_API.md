@@ -1360,7 +1360,9 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 {"player":"Player#12345","mode":"competitive","season":"current"}
 ```
 
-赛季查询支持 `quick` 和 `competitive`，无记录返回 404。暂不支持历史赛季、开放或 6v6。`scope=season` 时，`source_scope` 给出所选赛季、模式和队列。`season_pool.groups` 保留全部英雄按出场秒数汇总的打法占比，每位英雄只计入一类。`season_pool.direction` 给出总体倾向，`season_pool.examples` 列出至多三位代表，`heroes[].season_style` 提供 F1 依据和本赛季实战数据。主打法明确时，同一实战特征或已登记双英雄组合覆盖主打法且占全季过半，可进一步细分称号。实际触发来源见 `season_pool.title_source`。本赛季数据不混用生涯雷达、场均或跨赛季样本。
+赛季查询支持 `quick` 和 `competitive`，无记录返回 404。暂不支持历史赛季、开放或 6v6。`scope=season` 时，`source_scope` 给出所选赛季、模式和队列。`season_pool.groups` 保留全部英雄按出场秒数汇总的打法占比，每位英雄只计入一类。`season_pool.direction` 给出总体倾向，`season_pool.examples` 列出至多三位代表，`heroes[].season_style` 提供 F1 依据和本赛季实战数据。赛季满 10 小时可出称号，单英雄满 2 小时可参与实战判定。主打法明确时，实战特征或已登记双英雄组合需覆盖主打法且占全季过半。多种打法轮换时，至少两种职责的达标英雄各占全季至少 20%，合计超过 50%，可触发组合称号 `mixed_playstyle`。实际触发来源见 `season_pool.title_source`，各项依据见 `season_pool.mixed_playstyle.votes`。
+
+本赛季保留每 10 分钟原值和至少 5 场的场均特色数据 `heroes[].specialties[].per_game`。技能占比使用同英雄同单位分母，重合指标优先按原始每 10 分钟值判定。场均换算的事件率须通过同英雄场次、时长和共有指标校验，记录在 `per_ten_from_games`。生涯雷达和跨赛季样本不参加赛季判定。
 
 默认返回一张 `card` 主卡，展示称号、台词、打法概括和关键数据。可选 `view=detail` 查看单英雄精简详情，`view=full` 合并两张图。单独传 `hero` 时默认查看该英雄详情，支持中文名、别名或英文标识。选择英雄不改变主称号。JSON 保留完整分析。指定英雄没有正时长记录返回 404。单独查看回声生涯详情的图片请求体如下。
 

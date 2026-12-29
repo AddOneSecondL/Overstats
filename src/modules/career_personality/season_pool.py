@@ -5,7 +5,9 @@ from collections import defaultdict
 from math import fsum
 
 from .explanation import _card_details
-from .mechanics import load_f1, match_styles
+from .mechanics import display_tag, load_f1, match_styles
+from .playstyle import SEASON_MIN_HOURS
+from .season_performance import mixed_playstyle, season_metrics
 
 # A pool groups similar kits across roles. The evidence is always taken from
 # the matched hero's own F1 rows, never from another hero in the same family.
@@ -34,23 +36,23 @@ MIN_PAIR = .60
 EPS = 1e-9
 
 
-def _matching_source(hero, targets, metric, fallback):
-    """A shared tag may have several sources (e.g. Blink and Recall)."""
-    if not metric:
-        return fallback
-    skill = next((row["skill"] for row in hero["specialties"] if row["key"] == metric["key"]), None)
-    if not skill or skill["category"] == "Weapon" or skill["id"] == fallback["source_id"]:
-        return fallback
+def _skill_source(hero, targets, source_id=None):
+    """Find an actual ability with the specified F1 keyword, in priority order."""
     table = load_f1()
-    for row in table["heroes"][hero["style"]["config_guid"]]:
-        if row["id"] != skill["id"]:
-            continue
-        for key in row["keys"]:
-            tag = table["keywords"][key]
-            if tag in targets:
-                return {"tag": tag, "source": row["name"], "source_id": row["id"],
-                        "category": row["kind"], "keyword_id": key}
-    return fallback
+    for target in targets:
+        for row in table["heroes"][hero["style"]["config_guid"]]:
+            if row["kind"] == "Weapon" or (source_id and row["id"] != source_id):
+                continue
+            for key in row["keys"]:
+                if table["keywords"][key] == target:
+                    return {"tag": target, "source": row["name"], "source_id": row["id"],
+                            "category": row["kind"], "keyword_id": key}
+    return None
+
+
+def _caption(hero, source, exclude=()):
+    tag = display_tag(hero, source, exclude=exclude)
+    return source["source"] + (" · " + tag if tag else "")
 
 
 def _classify(hero, statistics):
@@ -67,10 +69,32 @@ def _classify(hero, statistics):
         style = "控场保护"
     if not style:
         return None
-    details = _card_details(hero, (), statistics, preferred_skill=skill["source_id"])
+    profile = hero["style"]
+    targets = best["axes"][3]["targets"]
+    # Flight alone cannot separate a poke hero from a diver. Require mobility,
+    # flanking, a dive-oriented profile and an actual movement skill together.
+    if (hero["role"] == "输出" and style in ("远程消耗", "正面推进")
+            and profile["mobility"] >= .8 and profile["flank"] >= .6
+            and profile["tactics"]["放狗"] > .5):
+        movement = ("强位移", "主动位移", "位移")
+        entry = _skill_source(hero, movement)
+        if entry:
+            style, skill, targets = "机动切入", entry, movement
+    elif best["title"] == "移动火力点" and profile["mobility"] >= .6:
+        skill = _skill_source(hero, ("位移",)) or skill
+    details = season_metrics(hero, skill["source_id"])
+    if not details:
+        details = _card_details(hero, (), statistics, preferred_skill=skill["source_id"])
     metric = details[0] if details else None
-    skill = _matching_source(hero, best["axes"][3]["targets"], metric, skill)
-    return {"style": style, "kit": best["title"], "weapon": weapon, "skill": skill, "metric": metric}
+    if metric:
+        # One tag may come from multiple sources (e.g. Blink and Recall).
+        linked = next((r["skill"] for r in hero["specialties"] if r["key"] == metric["key"]), None)
+        if linked and linked["id"] != skill["source_id"]:
+            skill = _skill_source(hero, targets, linked["id"]) or skill
+    return {"style": style, "kit": best["title"], "weapon": weapon, "skill": skill,
+            "kit_skill": best["axes"][3]["hits"][0]["matches"][0],
+            "skill_caption": _caption(hero, skill), "weapon_caption": _caption(hero, weapon, (display_tag(hero, skill),)),
+            "metric": metric, "metrics": details}
 
 
 def _direction(groups, total):
@@ -106,10 +130,13 @@ def apply_season_pool(data):
         groups.append({"style": style, "heroes": [h["name"] for h in picked],
                        "hours": hours, "share_pct": round(hours / total * 100, 2)})
     groups.sort(key=lambda g: (-g["hours"], g["style"]))
-    persona["rule_version"] = "season-personality-v1"
+    persona["rule_version"] = "season-personality-v2"
     pool = data["season_pool"] = {"groups": groups, "direction": None, "examples": [],
                                   "leading_styles": [], "title_source": None,
-                                  "rule": "按每位英雄的职责、子职责、武器和技能匹配主机制，按本赛季出场时长合计。"}
+                                  "min_hero_hours": SEASON_MIN_HOURS,
+                                  "eligible_heroes": [h["name"] for h in heroes if h["season_style"]
+                                                      and h["hours"] >= SEASON_MIN_HOURS],
+                                  "rule": "按职责、子职责、武器和技能匹配打法，结合机动与侧翼倾向，按出场时长合计。"}
     if not groups:
         return
     pool["examples"] = list(by_name)[:3]
@@ -138,6 +165,7 @@ def apply_season_pool(data):
     pair = bonus.get("evidence", []) if bonus.get("kind") == "combo" else []
     pair_in_lead = (count == 1 and pair and all(h["name"] in groups[0]["heroes"] for h in pair)
                     and fsum(h["hours"] for h in pair) > total / 2 + EPS)
+    mixed = mixed_playstyle(heroes, total) if count > 1 else None
     if use_combat:
         source = "playstyle"
         title, quote = decision["title"], decision["quote"]
@@ -147,6 +175,11 @@ def apply_season_pool(data):
     elif pair_in_lead:
         source = "hero_pair"
         title, quote = bonus["title"], bonus["quote"]
+    elif mixed:
+        source = "mixed_playstyle"
+        pool["mixed_playstyle"] = mixed
+        title, quote = mixed["title"], mixed["quote"]
+        examples[:] = list(dict.fromkeys([*mixed["examples"], *examples]))[:3]
     pool["title_source"] = source
     if decision.get("status") == "matched":
         decision["explanation"] = persona["explanation"]
@@ -155,7 +188,9 @@ def apply_season_pool(data):
         reason += "，" + decision["rule"]
     elif pair_in_lead:
         reason += "，" + bonus["summary"]
+    elif mixed:
+        reason += "。" + mixed["reason"]
     persona.update(kind=source, title=title, quote=quote, cover_hero=examples[0],
-                   summary=reason, rule=pool["rule"] + (decision["rule"] if use_combat else ""),
+                   summary=reason, rule=pool["rule"] + (decision["rule"] if use_combat else mixed["rule"] if mixed else ""),
                    explanation={"basis": source, "examples": examples,
                                 "context": f'{data["mode_label"]}共使用 {len(heroes)} 位英雄。', "reason": reason})

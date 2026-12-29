@@ -117,11 +117,14 @@ def _expected_size(mode: str, size: int) -> int:
 def _scoreboard(match: dict, role_of: Callable[[dict], str], mode: str):
     """Share roster, role and stat validation between grading and paired carry."""
     seconds = _number(match.get("gameTimeSec"))
-    teams = [match.get(side) or [] for side in SIDES]
-    size = _expected_size(str(mode or match.get("gameMode") or ""), len(teams[0]))
-    complete = bool(seconds and size and all(len(team) == size for team in teams))
+    rosters = [match.get(side) or [] for side in SIDES]
+    # Generic modes can be 5v5 or 6v6. Infer from the smaller original roster,
+    # never downgrade two six-player rosters to 5v5 because of empty rows.
+    size = _expected_size(str(mode or match.get("gameMode") or ""), min(map(len, rosters)))
+    complete = bool(seconds and size)
+    teams = [[], []]
     rows = []
-    for side, team in enumerate(teams):
+    for side, team in enumerate(rosters):
         for player in team:
             if not isinstance(player, dict):
                 complete = False
@@ -130,13 +133,17 @@ def _scoreboard(match: dict, role_of: Callable[[dict], str], mode: str):
             if raw[3] in (None, ""):
                 raw[3] = player.get("finalBlows")
             values = [_number(value) for value in raw]
-            if not any(values):
+            # Only explicit zeros may be ignored as surplus scoreboard rows.
+            if None in values:
                 complete = False
+            if not any(values):
                 continue
             role = ROLES.get(str(role_of(player)).lower())
-            if role is None or None in values:
+            if role is None:
                 complete = False
+            teams[side].append(player)
             rows.append((player, side, role, [v or 0.0 for v in values]))
+    complete = complete and all(len(team) == size for team in teams)
     complete = complete and len({(side, role) for _, side, role, _ in rows}) == 6
     return seconds, teams, rows, complete
 

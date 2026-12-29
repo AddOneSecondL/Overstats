@@ -1098,7 +1098,8 @@ def _build_champion_squad(matches, detail_pairs, resolved_target):
         root = game["root"]
         performance = _summary_performance(game["match"], root)
         scores = [performance.by_player[id(player)] for player in game["allies"]
-                  if not performance.provisional and str(player.get("bnetId")) in members]
+                  if not performance.provisional and id(player) in performance.by_player
+                  and str(player.get("bnetId")) in members]
         game["score"] = min(scores) if len(scores) == len(members) else None
 
     best = max(
@@ -3523,9 +3524,8 @@ def _award_record(match, detail, target, period_start):
     if not me or _is_fight(match):
         return None
     performance = _summary_performance(match, root)
-    score = performance.by_player.get(id(me))
-    if score is None:
-        return None
+    # Keep the hero and KDA for the timeline even when the match cannot be graded.
+    score = None if performance.provisional else performance.by_player.get(id(me))
     seconds = _num(root.get("gameTimeSec"))
     hero = _canonical_hero_guid(me.get("heroGuid") or me.get("heroId") or match.get("heroGuid"))
     hero_list = detail.get("heroList") or root.get("heroList") or me.get("heroList") or []
@@ -3551,13 +3551,13 @@ def _award_record(match, detail, target, period_start):
         {"rates": _award_rates(player, seconds)}
         for side in ("teammateList", "enemyList")
         for player in root.get(side) or []
-        if isinstance(player, dict) and player is not me and _summary_player_role(player) == role
+        if id(player) in performance.by_player and player is not me and _summary_player_role(player) == role
     ]
     return {"match": match, "hero_guid": hero, "map_guid": match.get("mapGuid") or root.get("mapGuid"),
             "kda": {key: me.get(key) for key in KDA_FIELDS},
-            "match_score": score, "grade": performance.grade_for(me),
-            "effort": id(me) in performance.effort, "provisional": performance.provisional,
-            "adjustments": performance.adjustments[id(me)],
+            "match_score": score, "grade": performance.grade_for(me) if score is not None else "",
+            "effort": id(me) in performance.effort, "provisional": score is None,
+            "adjustments": performance.adjustments[id(me)] if score is not None else (),
             "perk_choices": hero_choices(dict(me, heroList=hero_list), _canonical_hero_guid).get(hero, []),
             "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "peers": peers, "seconds": seconds,
             "result": _int(match.get("matchRet")), "timestamp": _num(match.get("beginTs")),
@@ -3662,7 +3662,7 @@ async def _build_match_awards(customer_token, matches, detail_pairs, target, all
     )
     # Bound upstream work; only previous sessions, deduplicated, from the last 30 days.
     history_matches, seen = [], set()
-    eligible = {(r["hero_guid"], r["mode"]) for r in records if r["single_hero"]}
+    eligible = {(r["hero_guid"], r["mode"]) for r in records if r["single_hero"] and not r["provisional"]}
     for m in sorted(all_matches or [], key=lambda x: _num(x.get("beginTs")), reverse=True):
         ts, mid = _num(m.get("beginTs")), str(m.get("matchId") or "")
         if not mid or mid in seen or not start - 30 * 86400000 <= ts < start or _is_fight(m):
@@ -3684,6 +3684,8 @@ async def _build_match_awards(customer_token, matches, detail_pairs, target, all
         counts = {}
     history = [r for m, d in pairs if (r := _award_record(m, d, target, start))]
     for record in records:
+        if record["provisional"]:
+            continue
         mode = "sport" if _is_comp(record["match"]) else "leisure"
         season_id = _int(record["match"].get("_dashenSeason")) or current_season
         parsed, _ = counts.get((mode, season_id), ({}, set()))
@@ -4238,7 +4240,7 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
         draw.rounded_rectangle((xx,y+24,xx+14,y+38),radius=4,outline=color,width=2)
         draw.text((xx+20,y+22),label,font=_load_font(13),fill=C.MUTED)
     awards=awards or {}
-    evaluated={_award_key(r):r for r in awards.get("evaluated",[])}
+    evaluated={_award_key(r):r for r in awards.get("evaluated",[]) if not r.get("provisional")}
     standouts=standout_match_keys(evaluated.values())
     records={_award_key(r):r for r in awards.get("records",[])}
     for i,match in enumerate(matches):
@@ -4277,7 +4279,7 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
             if entry:
                 fields.update({"评级": label,
                                "尽力局": "是" if entry.get("effort") else "否",
-                               "数据": "仅供参考" if entry.get("provisional") else "完整"})
+                               "数据": "完整"})
             if any(v is not None for v in values):
                 fields["击杀 / 助攻 / 死亡"] = " / ".join(str(_int(v)) if v is not None else "–" for v in values)
             if match.get("matchId"):
@@ -4288,13 +4290,11 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
             kda_x = left + 14 + _text_size(draw, result, _load_font(15,bold=True))[0]
             font = _fit_text_font(draw, kda, tile_right-32-kda_x, 14, 8, bold=False)
             draw.text((kda_x,top+106),kda,font=font,fill=C.TEXT)
-        draw.text((tile_right-10,top+102),label,font=draw.numeric_font(24) or _load_font(20,bold=True),fill=border,anchor="ra")
+        if entry:
+            draw.text((tile_right-10,top+102),label,font=draw.numeric_font(24) or _load_font(20,bold=True),fill=border,anchor="ra")
         if entry and entry.get("effort"):
             draw.text((tile_right-8, top+99), "*", font=draw.numeric_font(15) or _load_font(13, bold=True),
                       fill=C.DRAW, anchor="mt")
-        elif entry and entry.get("provisional"):
-            draw.rounded_rectangle((left+65, top+8, left+102, top+31), radius=RADIUS_CHIP, fill=C.CHIP)
-            draw.text((left+84, top+19), "参考", font=_load_font(11), fill=C.CHIP_TEXT, anchor="mm")
         draw.text((left+10,top+133),f'{dt:%m/%d}',font=_load_font(12),fill=C.MUTED)
         if _is_comp(match):
             _draw_summary_rank(

@@ -81,6 +81,22 @@ def load_f1():
     return json.loads(Path(__file__).with_name("f1_tags.json").read_text(encoding="utf-8"))
 
 
+def display_tag(hero, source, *, exclude=(), alternatives=()):
+    """Avoid repeating a skill's name. Alternate labels must belong to the same F1 row."""
+    table = load_f1()
+    rows = table["heroes"].get(hero["style"].get("config_guid"), ())
+    row = next((r for r in rows if r["id"] == source["source_id"]), None)
+    tags = [source["tag"]]
+    tags.extend(m["tag"] for m in alternatives if m["source_id"] == source["source_id"])
+    if row:
+        tags.extend(table["keywords"][key] for key in row["keys"])
+    for tag in dict.fromkeys(tags):
+        label = tag.rstrip("*")
+        if label and label not in exclude and label not in source["source"] and source["source"] not in label:
+            return label
+    return ""
+
+
 def _features(hero, table):
     """Map each exact label to one example. Repeated sources never add points."""
     parts = ({hero["role"]: {}}, {}, {}, {})

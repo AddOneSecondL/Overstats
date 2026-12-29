@@ -43,7 +43,7 @@ def pack_path(pack_id):
     return path
 
 
-def active_pack(pack_id):
+def _active_folder(pack_id):
     root = pack_path(pack_id)
     pointer = root / 'current.json'
     if not pointer.is_file():
@@ -55,6 +55,13 @@ def active_pack(pack_id):
     folder = root / revision
     if folder.is_symlink() or not _inside(folder, root):
         raise ValueError('扩展包版本路径不合法')
+    return folder
+
+
+def active_pack(pack_id):
+    folder = _active_folder(pack_id)
+    if folder is None:
+        return None
     manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
     return folder, manifest
 
@@ -77,17 +84,18 @@ def questions(mode='map_music'):
         if not root.is_dir() or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', root.name):
             continue
         try:
-            active = active_pack(root.name)
-            if not active:
+            folder = _active_folder(root.name)
+            if folder is None:
                 continue
-            folder, manifest = active
             manifest_file = folder / 'manifest.json'
-            stamp = (str(folder), manifest_file.stat().st_mtime_ns, manifest_file.stat().st_size)
+            stat = manifest_file.stat()
+            stamp = (str(folder), stat.st_mtime_ns, stat.st_size)
             cache_key = (str(PACK_ROOT), root.name, mode)
             cached = _QUESTION_CACHE.get(cache_key)
             if cached and cached[0] == stamp:
                 result.extend(dict(question) for question in cached[1])
                 continue
+            manifest = json.loads(manifest_file.read_text(encoding='utf-8'))
             entries = []
             for question in manifest['questions']:
                 if question['mode'] != mode:
@@ -116,7 +124,7 @@ def _validate(folder, pack_id):
         raise ValueError('扩展包题目数量不合法')
     seen = set()
     for entry in entries:
-        if entry.get('mode') not in {'map_music', 'hero_conversation'} or not isinstance(entry.get('id'), str) or entry['id'] in seen:
+        if entry.get('mode') not in {'map_music', 'hero_conversation', 'weapon_sfx', 'skill_sfx'} or not isinstance(entry.get('id'), str) or entry['id'] in seen:
             raise ValueError('不支持的题型或重复的题目 ID')
         seen.add(entry['id'])
         aliases = entry.get('answers')
@@ -126,6 +134,16 @@ def _validate(folder, pack_id):
             maps = entry.get('maps', [aliases[0]])
             if not isinstance(maps, list) or not maps or any(not isinstance(name, str) or name not in aliases for name in maps):
                 raise ValueError('地图列表必须包含在可接受答案中')
+        elif entry['mode'] in {'weapon_sfx', 'skill_sfx'}:
+            if any(not isinstance(entry.get(key), str) or not entry[key].strip() for key in ('hero', 'action')):
+                raise ValueError('音效题缺少英雄或动作')
+            if entry['mode'] == 'weapon_sfx':
+                if entry['hero'] not in aliases:
+                    raise ValueError('武器题的英雄必须在可接受答案中')
+            else:
+                skills = entry.get('skills')
+                if not isinstance(skills, list) or not skills or any(name not in aliases for name in skills):
+                    raise ValueError('技能题的技能名必须在可接受答案中')
         else:
             if any(not isinstance(entry.get(key), str) or not entry[key].strip()
                    for key in ('prompt_hero', 'prompt_text', 'reply_hero', 'reply_text')):

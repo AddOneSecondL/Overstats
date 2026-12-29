@@ -52,7 +52,7 @@ def _duration(hours):
         minutes = int(hours * 60 + 1e-9)
         return f"{minutes} 分钟" if minutes else "不足 1 分钟"
     # Do not round up across the individual and whole-pool eligibility thresholds.
-    if 4.95 <= hours < 5 or 9.95 <= hours < 10:
+    if 1.95 <= hours < 2 or 4.95 <= hours < 5 or 9.95 <= hours < 10:
         return f"{int(hours)} 小时 {int(hours * 60 + 1e-9) % 60} 分"
     return _fmt(hours) + " 小时"
 
@@ -316,14 +316,19 @@ def _proof_row(s, hero, readings, ink, y, role_only=False, details=()):
 
 
 def _kit_row(s, hero, p, ink, y):
+    from .mechanics import display_tag
     _hero_mark(s, hero, y)
+    used = set()
     for i, axis in enumerate(p["evidence"][2:4]):
         hit = next(h for h in axis["hits"] if h["hero"] == hero["name"])
         example = hit["matches"][0]
         x = 324 + i * 385
         s.line(x, y - 24, x, y + 24, "#D7E1ED")
         s.fit(x + 34, y - 38, example["source"], 318, size=26, bold=True)
-        s.fit(x + 34, y + 2, axis["label"] + "  /  " + example["tag"], 318, size=22, color=ink)
+        tag = display_tag(hero, example, exclude=used, alternatives=hit["matches"][1:])
+        used.add(tag)
+        caption = axis["label"] + ("  /  " + tag if tag else "")
+        s.fit(x + 34, y + 2, caption, 318, size=22, color=ink)
 
 
 def _explanation(s, data, p, palette, y):
