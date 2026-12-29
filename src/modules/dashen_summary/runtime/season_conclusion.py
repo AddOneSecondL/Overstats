@@ -46,8 +46,8 @@ from .dashen import (
     season,
 )
 from ...match_performance import (
-    DIMENSIONS, add_carry_game, carry_points, carry_ratio as _carry_ratio,
-    display_adjustments, score_match, score_text, with_score_context,
+    add_carry_game, carry_points, carry_ratio as _carry_ratio,
+    score_match, score_text, with_score_context,
 )
 from .match_awards import grade as _award_grade, team_strength, strength_label
 from .match_awards import rates as _award_rates, select_awards, standout_match_keys, record_key as _award_key, METRICS as AWARD_METRICS
@@ -1036,19 +1036,20 @@ def _champion_hero(player, hero_list=None):
     return _canonical_hero_guid(hero.get("heroGuid") or hero.get("heroId") or player.get("heroGuid"))
 
 
-def _summary_performance(match, root):
-    def role_of(player):
-        for row in (player, *(player.get("heroList") or [])):
-            if not isinstance(row, dict):
-                continue
-            for field in ("heroGuid", "heroId", "guid", "id"):
-                if row.get(field):
-                    role = _role_label(row[field])
-                    if role and role != "Unknown":
-                        return role
-        return "Unknown"
+def _summary_player_role(player):
+    for row in (player, *(player.get("heroList") or [])):
+        if not isinstance(row, dict):
+            continue
+        for field in ("heroGuid", "heroId", "guid", "id"):
+            if row.get(field):
+                role = _role_label(row[field])
+                if role and role != "Unknown":
+                    return role
+    return "Unknown"
 
-    return score_match(with_score_context(root, match), role_of)
+
+def _summary_performance(match, root):
+    return score_match(with_score_context(root, match), _summary_player_role)
 
 
 def _build_champion_squad(matches, detail_pairs, resolved_target):
@@ -1311,10 +1312,7 @@ def _build_stats(matches, detail_pairs, resolved_target):
         if not _is_fight(match):
             performance = _summary_performance(match, detail)
             mode = match.get("gameMode") or match.get("game_mode") or match.get("_seasonSummaryMode") or ""
-            points = carry_points(
-                detail, lambda p: _role_label(p.get("heroGuid") or p.get("heroId")),
-                mode, match.get("matchRet"),
-            )
+            points = carry_points(detail, _summary_player_role, mode, match.get("matchRet"))
             for member in (detail.get("teammateList") or []) + (detail.get("enemyList") or []):
                 durations = [( _num(h.get("userTimeSec")), h.get("heroGuid") or h.get("heroId"))
                              for h in member.get("heroList") or [] if isinstance(h, dict)]
@@ -3549,13 +3547,19 @@ def _award_record(match, detail, target, period_start):
         hero = next(iter(used_heroes))
     role = _role_label(hero)
     values = _award_rates(me, seconds)
+    peers = [
+        {"rates": _award_rates(player, seconds)}
+        for side in ("teammateList", "enemyList")
+        for player in root.get(side) or []
+        if isinstance(player, dict) and player is not me and _summary_player_role(player) == role
+    ]
     return {"match": match, "hero_guid": hero, "map_guid": match.get("mapGuid") or root.get("mapGuid"),
             "kda": {key: me.get(key) for key in KDA_FIELDS},
             "match_score": score, "grade": performance.grade_for(me),
             "effort": id(me) in performance.effort, "provisional": performance.provisional,
             "adjustments": performance.adjustments[id(me)],
             "perk_choices": hero_choices(dict(me, heroList=hero_list), _canonical_hero_guid).get(hero, []),
-            "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "seconds": seconds,
+            "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "peers": peers, "seconds": seconds,
             "result": _int(match.get("matchRet")), "timestamp": _num(match.get("beginTs")),
             "period_start": period_start, "mode": _mode_label(match),
             "single_hero": len(used_heroes) == 1 and hero in used_heroes}
@@ -3777,7 +3781,7 @@ def _award_source_text(entry):
     source = entry.get("evaluation_source", entry.get("source", "lobby"))
     count = entry.get("sample_count",0)
     return {
-        "match": "对位基准 100 分，加上三项贡献的分差",
+        "lobby": f"本场同职责 {count} 人参照",
         "session": f"本次同英雄同模式 {count} 场参照",
         "season": f"个人赛季同英雄同模式 · {count} 场",
         "history": f"此前同英雄同模式 {count} 场参照",
@@ -3859,25 +3863,6 @@ def _draw_award_evidence_bar(draw, x, y, width, label, evidence, color):
     draw.text((x + width - 12, center), detail, font=detail_font, fill=C.TEXT, anchor="rm")
 
 
-def _draw_score_adjustments(draw, x, y, width, adjustments):
-    # All three bars use the same point scale, with zero at the center.
-    labels = ("持续贡献", "团战贡献", "防护与目标")
-    scale = max(limit for limit, _ in DIMENSIONS)
-    start, end = x + 116, x + width - 98
-    center = (start + end) // 2
-    for index, (label, delta) in enumerate(zip(labels, adjustments)):
-        mid = y + 13 + index * 33
-        draw.text((x, mid), label, font=_load_font(14, bold=True), fill=C.TEXT, anchor="lm")
-        draw.rounded_rectangle((start, mid - 4, end, mid + 4), radius=4, fill=tinted(C.INK, .10))
-        color = C.WIN if delta >= 0 else C.LOSS
-        offset = round((end - center) * delta / scale)
-        if offset:
-            a, b = sorted((center, center + offset))
-            draw.rounded_rectangle((a, mid - 4, b, mid + 4), radius=min(4, abs(offset) // 2), fill=color)
-        draw.line((center, mid - 7, center, mid + 7), fill=C.MUTED, width=1)
-        draw.text((x + width, mid), f"{delta:+.1f} 分", font=_load_font(15, bold=True), fill=color, anchor="rm")
-
-
 async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     x,y,right,bottom = box
     color = C.TEAL if breakthrough else C.DRAW
@@ -3933,18 +3918,13 @@ async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
         await _paste_summary_hero(canvas,draw,h,(x+122+i*36,y+238,32,32))
     if len(heroes)>3:
         draw.text((x+234,y+246),f"+{len(heroes)-3}",font=_load_font(13),fill=color)
-    show_score = entry.get("source") in {"match", "spotlight"}
-    feature_rows = [] if show_score else entry.get("feature_evidence", [])[:2]
+    feature_rows = entry.get("feature_evidence",[])[:2]
     await _draw_perk_choices(canvas, draw, PERK_CATALOG.resolve(hero, entry.get("perk_choices") or []),
                             x+284, y+242, right-x-316)
-    if show_score:
-        deltas = display_adjustments(entry["match_score"], entry["adjustments"])
-        _draw_score_adjustments(draw, x + 32, y + 281, right - x - 64, deltas)
-    else:
-        evidence = [*feature_rows, *entry["evidence"][:3 - len(feature_rows)]]
-        for index, row in enumerate(evidence):
-            label = row.get("label") or AWARD_METRICS[row["key"]][0]
-            _draw_award_evidence_bar(draw, x + 32, y + 281 + index * 33, right - x - 64, label, row, color)
+    evidence = [*feature_rows, *entry.get("evidence", [])[:3 - len(feature_rows)]]
+    for index, row in enumerate(evidence):
+        label = row.get("label") or AWARD_METRICS[row["key"]][0]
+        _draw_award_evidence_bar(draw, x + 32, y + 281 + index * 33, right - x - 64, label, row, color)
     draw.line((x+32,bottom-54,right-32,bottom-54),fill=C.HAIRLINE,width=1)
     draw.text((x+32,bottom-42),_award_source_text(entry),font=_load_font(13),fill=C.MUTED)
     if feature_rows:
@@ -5261,12 +5241,12 @@ async def _render_period_image(
     _render_step("MAP_CARD_DONE", extra=f"map_rows={len(map_rows)}")
 
     _card(draw, (right_x, team_y1, page_right - 1, team_y1 + team_card_h - 1), "组队")
-    games_x, rate_x, carry_x = right_end - 238, right_end - 164, right_end - 10
+    games_x, rate_x, carry_x = right_end - 214, right_end - 112, right_end - 10
     header_font = _load_font(13, bold=True)
     draw.text((right_inner + 8, team_y1 + card_head), "同玩ID", font=header_font, fill=C.FAINT)
     draw.text((games_x, team_y1 + card_head), "局数", font=header_font, fill=C.FAINT, anchor="ra")
     draw.text((rate_x, team_y1 + card_head), "胜率", font=header_font, fill=C.FAINT, anchor="ra")
-    draw.text((carry_x, team_y1 + card_head), "带飞指数（有效局）", font=header_font, fill=C.FAINT, anchor="ra")
+    draw.text((carry_x, team_y1 + card_head), "带飞指数", font=header_font, fill=C.FAINT, anchor="ra")
     team_table_y = team_y1 + card_head + 26
     if contact_rows:
         for idx, (kind, name, data) in enumerate(contact_rows):
@@ -5332,8 +5312,7 @@ async def _render_period_image(
             wins = data.get("wins", 0)
             if preview_regions.get() is not None:
                 _preview_region((right_inner, row_y, right_end, row_y + row_h), str(name),
-                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games),
-                                 "带飞有效场次": data.get("carry_games", 0)},
+                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games)},
                                 matches=data.get("preview_matches", ()))
             carry_ratio = _carry_ratio(data)
             rated = data.get("rated_games", 0)
@@ -5345,7 +5324,7 @@ async def _render_period_image(
             value_font = _load_font(15, bold=True)
             draw.text((games_x, center_y), str(games), font=value_font, fill=C.INK, anchor="rm")
             draw.text((rate_x, center_y), _fmt_pct(wins, games), font=value_font, fill=_summary_winrate_color(games, wins), anchor="rm")
-            carry_text = f"{carry_ratio:.1f}% ({data['carry_games']})" if carry_ratio is not None else "—"
+            carry_text = f"{carry_ratio:.0f}%" if carry_ratio is not None else "—"
             draw.text((carry_x, center_y), carry_text, font=value_font,
                       fill=_carry_color(carry_ratio) if carry_ratio is not None else C.FAINT, anchor="rm")
     else:

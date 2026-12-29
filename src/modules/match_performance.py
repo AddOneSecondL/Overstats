@@ -177,7 +177,7 @@ def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: 
 
 
 def carry_points(match: dict, role_of: Callable[[dict], str], mode: str, result: Any) -> dict[str, float]:
-    """Each eligible game gives both partners 100, plus positive excess only on a win."""
+    """Keep the full, unrounded score for each player in every eligible shared game."""
     if str(result) not in {"1", "0", "-1", "2"}:
         return {}
     scored = score_match(match, role_of, mode=mode)
@@ -189,8 +189,7 @@ def carry_points(match: dict, role_of: Callable[[dict], str], mode: str, result:
             uid = str(player.get("bnetId") or "").strip()
             if not uid or uid == "0" or uid in points:
                 return {}
-            excess = max(0.0, scored.by_player[id(player)] - 100)
-            points[uid] = 100 + excess if str(result) == "1" else 100
+            points[uid] = scored.by_player[id(player)]
     return points
 
 
@@ -203,6 +202,7 @@ def add_carry_game(contact: dict, points: dict[str, float], me: str, partner: st
 
 
 def carry_ratio(contact: dict) -> float | None:
+    """Compare the two score totals over the same games, rounding only for display."""
     if contact.get("ambiguous_id") or not contact.get("carry_self"):
         return None
     return 100 * contact["carry_partner"] / contact["carry_self"]

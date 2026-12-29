@@ -170,6 +170,26 @@ def record_key(record):
     return str(record["match"].get("matchId") or record["match"].get("beginTs") or "")
 
 
+def _best_comparison(best, evaluated):
+    """Pick comparison rows for the card after the match score has chosen the winner."""
+    peers = best.get("peers") or []
+    if peers:
+        result = compare(best, peers, 1, lobby=True)
+        if result:
+            return "lobby", len(peers), result[1]
+    result = compare_season(best)
+    if result:
+        return "season", best["season_baseline"]["sample_count"], result[1]
+    if best.get("single_hero"):
+        refs = [r for r in evaluated if r is not best and r.get("single_hero")
+                and r["hero_guid"] == best["hero_guid"] and r["mode"] == best["mode"]]
+        if len(refs) >= 2:
+            result = compare(best, refs, 2)
+            if result:
+                return "session", len(refs), result[1]
+    return None, 0, []
+
+
 def select_awards(records, history):
     best, breakthrough, session_progress = None, None, None
     evaluated = []
@@ -209,7 +229,9 @@ def select_awards(records, history):
                 candidate = dict(record, score=score, evidence=evidence, sample_count=len(refs), source="session_progress")
                 if session_progress is None or score > session_progress["score"]:
                     session_progress = candidate
+    if best:
+        best["evaluation_source"], best["sample_count"], best["evidence"] = _best_comparison(best, evaluated)
     # Never pretend a session standout is a historical breakthrough.
-    fallback = dict(best, source="spotlight", evaluation_source=best["source"]) if best else None
+    fallback = dict(best, source="spotlight") if best else None
     return {"best": best, "breakthrough": breakthrough or session_progress or fallback,
             "evaluated": evaluated, "records": records}
