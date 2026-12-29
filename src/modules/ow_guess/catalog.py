@@ -44,13 +44,18 @@ def f1_question_pools():
     from ..career_personality.mechanics import load_f1
     from ..career_personality.tags import load_catalog
 
-    table = load_f1()
+    return _build_f1_question_pools(load_f1(), load_catalog()["heroes"])
+
+
+def _build_f1_question_pools(table, roster):
+    # Other modules use the original F1 annotations. Strip them only for this quiz.
+    labels = {key: label.replace("*", "").replace("＊", "").strip()
+              for key, label in table["keywords"].items()}
     heroes, skills = defaultdict(set), defaultdict(set)
-    for name, hero in load_catalog()["heroes"].items():
+    for name, hero in roster.items():
         for row in table["heroes"][hero["config_guid"]]:
-            # Different IDs can share the same visible label. Form triples within
-            # one F1 row, even when two firing modes share the same display name.
-            tags = sorted({table["keywords"][key] for key in row["keys"]})
+            # Deduplicate before forming triples, always within a single F1 row.
+            tags = sorted({labels[key] for key in row["keys"] if labels[key]})
             for tag in tags:
                 heroes[(tag,)].add(name)
             for triple in combinations(tags, 3):

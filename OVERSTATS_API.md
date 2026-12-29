@@ -159,6 +159,8 @@ Behavior notes:
 
 ### F1 keyword questions
 
+Both modes merge starred and plain labels before selecting distinct keywords. For example, `无敌*` and `无敌` both match `无敌`. Prompts, question IDs and `question.keywords` omit the stars.
+
 Send either type to `POST /api/v2/ow-guess/replies`. Both are built-in, single-stage text questions with a 45-second timer.
 
 | `question_type` | `question.keywords` | Valid answers |
