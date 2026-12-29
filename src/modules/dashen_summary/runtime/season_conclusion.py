@@ -46,7 +46,7 @@ from .dashen import (
     season,
 )
 from ...match_performance import (
-    add_carry_game, carry_points, carry_ratio as _carry_ratio,
+    add_carry_game, carry_points, carry_ratio as _carry_ratio, carry_text,
     score_match, score_text, with_score_context,
 )
 from .match_awards import grade as _award_grade, team_strength, strength_label
@@ -1305,14 +1305,14 @@ def _build_stats(matches, detail_pairs, resolved_target):
         if ret == 1:
             stats["party_wins"][party_size] += 1
 
-        friends = {str(item) for item in (me.get("friendBnetIds") or [])}
+        friends = {str(item).strip() for item in (me.get("friendBnetIds") or [])}
         lobby = []
         points = {}
         performance = None
         if not _is_fight(match):
-            performance = _summary_performance(match, detail)
-            mode = match.get("gameMode") or match.get("game_mode") or match.get("_seasonSummaryMode") or ""
-            points = carry_points(detail, _summary_player_role, mode, match.get("matchRet"))
+            context = with_score_context(detail, match)
+            performance = score_match(context, _summary_player_role)
+            points = carry_points(context, _summary_player_role, context["gameMode"], context.get("matchRet"))
             for member in (detail.get("teammateList") or []) + (detail.get("enemyList") or []):
                 durations = [( _num(h.get("userTimeSec")), h.get("heroGuid") or h.get("heroId"))
                              for h in member.get("heroList") or [] if isinstance(h, dict)]
@@ -1329,13 +1329,13 @@ def _build_stats(matches, detail_pairs, resolved_target):
                 if sample is not None:
                     stats["strength_samples"].append(sample)
         received_from = {str(item) for item in me.get("endorserBnetIds") or []}
-        my_id = str(me.get("bnetId") or "")
+        my_id = str(me.get("bnetId") or "").strip()
         for player in detail.get(side) or []:
-            if str(player.get("bnetId")) == str(me.get("bnetId")):
+            player_id = str(player.get("bnetId") or "").strip()
+            if player_id == my_id:
                 continue
             name = _player_name(player, name_map)
-            contact = stats["friends" if str(player.get("bnetId")) in friends else "stranger_details"][name]
-            player_id = str(player.get("bnetId") or "")
+            contact = stats["friends" if player_id in friends else "stranger_details"][name]
             if preview_regions.get() is not None:
                 contact.setdefault("preview_matches", []).append(match)
             if contact.get("bnet_id") and contact["bnet_id"] != player_id:
@@ -5310,11 +5310,14 @@ async def _render_period_image(
             )
             games = data.get("games", 0)
             wins = data.get("wins", 0)
+            carry_ratio = _carry_ratio(data)
+            index_text = carry_text(carry_ratio)
             if preview_regions.get() is not None:
                 _preview_region((right_inner, row_y, right_end, row_y + row_h), str(name),
-                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games)},
+                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games),
+                                 "带飞指数": index_text, "共同计分场次": data.get("carry_games", 0),
+                                 "计算方式": "队友校正贡献合计 ÷ 本人同场校正贡献合计 × 100%"},
                                 matches=data.get("preview_matches", ()))
-            carry_ratio = _carry_ratio(data)
             rated = data.get("rated_games", 0)
             if rated:
                 bots = data["bot_games"]
@@ -5324,8 +5327,7 @@ async def _render_period_image(
             value_font = _load_font(15, bold=True)
             draw.text((games_x, center_y), str(games), font=value_font, fill=C.INK, anchor="rm")
             draw.text((rate_x, center_y), _fmt_pct(wins, games), font=value_font, fill=_summary_winrate_color(games, wins), anchor="rm")
-            carry_text = f"{carry_ratio:.0f}%" if carry_ratio is not None else "—"
-            draw.text((carry_x, center_y), carry_text, font=value_font,
+            draw.text((carry_x, center_y), index_text, font=value_font,
                       fill=_carry_color(carry_ratio) if carry_ratio is not None else C.FAINT, anchor="rm")
     else:
         draw.text((right_inner + 8, team_table_y + 4), "这段时间像个孤狼。", font=_load_font(16), fill=C.MUTED)

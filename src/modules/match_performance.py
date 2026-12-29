@@ -114,8 +114,8 @@ def _expected_size(mode: str, size: int) -> int:
     return size if size in (5, 6) else 0
 
 
-def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: str = "") -> MatchScores:
-    """Score both sides once. Partial scoreboards give estimates only, never carry credit."""
+def _scoreboard(match: dict, role_of: Callable[[dict], str], mode: str):
+    """Share roster, role and stat validation between grading and paired carry."""
     seconds = _number(match.get("gameTimeSec"))
     teams = [match.get(side) or [] for side in SIDES]
     size = _expected_size(str(mode or match.get("gameMode") or ""), len(teams[0]))
@@ -137,6 +137,13 @@ def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: 
             if role is None or None in values:
                 complete = False
             rows.append((player, side, role, [v or 0.0 for v in values]))
+    complete = complete and len({(side, role) for _, side, role, _ in rows}) == 6
+    return seconds, teams, rows, complete
+
+
+def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: str = "") -> MatchScores:
+    """Score both sides once. Partial scoreboards give estimates only, never carry credit."""
+    seconds, teams, rows, complete = _scoreboard(match, role_of, mode)
     if not rows:
         return MatchScores({}, False, {}, False, frozenset())
 
@@ -157,7 +164,6 @@ def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: 
             grouped[side, role].append(parts)
 
     averages = [sum(values) / len(rows) for values in zip(*(row[3] for row in entries))]
-    complete = complete and len(grouped) == 6
     scores, adjustments = {}, {}
     for player, side, role, parts in entries:
         rivals = grouped.get((1 - side, role), ())
@@ -176,21 +182,42 @@ def score_match(match: dict[str, Any], role_of: Callable[[dict], str], *, mode: 
     return MatchScores(scores, complete, adjustments, can_grade, effort)
 
 
+def _carry_contribution(values: list[float], seconds: float) -> float:
+    damage, healing, kills, final, assists, deaths, blocked, objective = values
+    core = damage + .8 * healing + 100 * kills + 300 * final + 75 * assists
+    # Scale defensive credit with actual production. A shield alone cannot
+    # dominate the index. Damage taken and healing received earn no credit.
+    defense = min(.05 * blocked + 5 * objective, .05 * core)
+    # Penalize deaths per ten minutes without subtracting a flat amount that
+    # could turn a small but positive contribution into a zero denominator.
+    return (core + defense) / (1 + .03 * deaths * 600 / seconds)
+
+
 def carry_points(match: dict, role_of: Callable[[dict], str], mode: str, result: Any) -> dict[str, float]:
-    """Keep the full, unrounded score for each player in every eligible shared game."""
+    """Duration-weighted contribution relative to the lobby's role baseline."""
     if str(result) not in {"1", "0", "-1", "2"}:
         return {}
-    scored = score_match(match, role_of, mode=mode)
-    if not scored.complete:
+    seconds, _, rows, complete = _scoreboard(match, role_of, mode)
+    if not complete or not seconds:
         return {}
-    points = {}
-    for side in SIDES:
-        for player in match[side]:
-            uid = str(player.get("bnetId") or "").strip()
-            if not uid or uid == "0" or uid in points:
-                return {}
-            points[uid] = scored.by_player[id(player)]
-    return points
+    contributions = {}
+    by_role = defaultdict(list)
+    for player, _, role, values in rows:
+        uid = str(player.get("bnetId") or "").strip()
+        if not uid or uid == "0" or uid in contributions:
+            return {}
+        value = _carry_contribution(values, seconds)
+        contributions[uid] = (role, value)
+        by_role[role].append(value)
+
+    # Both teams share a reference for each role. One lobby-average player
+    # stabilizes small groups, especially the two tanks in a 5v5.
+    mean = sum(value for _, value in contributions.values()) / len(rows)
+    if not mean or not isfinite(mean):
+        return {}
+    reference = {role: (sum(group) + mean) / (len(group) + 1) for role, group in by_role.items()}
+    return {uid: value / reference[role] * (seconds / 600)
+            for uid, (role, value) in contributions.items()}
 
 
 def add_carry_game(contact: dict, points: dict[str, float], me: str, partner: str) -> None:
@@ -202,7 +229,18 @@ def add_carry_game(contact: dict, points: dict[str, float], me: str, partner: st
 
 
 def carry_ratio(contact: dict) -> float | None:
-    """Compare the two score totals over the same games, rounding only for display."""
+    """No finite ratio exists when the target has no measured contribution."""
     if contact.get("ambiguous_id") or not contact.get("carry_self"):
         return None
     return 100 * contact["carry_partner"] / contact["carry_self"]
+
+
+def carry_text(ratio: float | None) -> str:
+    """Keep the summary column compact without capping large percentages."""
+    if ratio is None or not isfinite(ratio):
+        return "—"
+    if 0 < ratio < .1:
+        return "<0.1%"
+    if ratio >= 100000:
+        return f"{ratio:.2e}%"
+    return f"{ratio:.1f}".removesuffix(".0") + "%"
