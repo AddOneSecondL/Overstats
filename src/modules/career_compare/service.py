@@ -46,6 +46,12 @@ def _identity(data, encoded, target, account_id):
     return {"display_name": name, "bnet_id": account_id}
 
 
+def _lifetime_scope(data, mode):
+    """Total endpoints may omit the scope, but may not contradict it."""
+    return (data.get("season_id") in (None, "total")
+            and str(data.get("type", MODE_TYPES[mode])) == str(MODE_TYPES[mode]))
+
+
 def _top_hero(hero):
     # Only use the upstream population benchmark; never substitute player values or maxima.
     chart = hero.get("hexagon_chart") or {}
@@ -83,6 +89,18 @@ class CareerCompareModule:
         """Return the full lifetime hero list before comparison's top-three selection."""
         return await self._player(client, target, token, mode)
 
+    async def fetch_role_charts(self, client, side, token, mode):
+        """Fetch the optional role-level radar in the player's verified lifetime scope."""
+        player = side["player"]
+        encoded = encode_account_id(player["bnet_id"])
+        params = {"account_id": encoded, "season_id": "total", "type": MODE_TYPES[mode]}
+        payload = await self.adapter._get_data(client, "/season/total/hexagon", params, token)
+        if "basic_info" in payload:
+            _identity(payload, encoded, player["display_name"], player["bnet_id"])
+        if payload.get("found_no_data") or not _lifetime_scope(payload, mode):
+            return []
+        return rows(payload.get("role_hexagon_charts"))
+
     async def _player(self, client, target, token, mode):
         target, account_id, encoded = await resolve_account_id(self.search_module, target)
         params = {"account_id": encoded, "season_id": "total", "type": MODE_TYPES[mode]}
@@ -91,6 +109,11 @@ class CareerCompareModule:
             raise ModuleError(error="career_compare_empty", message="有玩家在所选模式没有生涯数据。", status_code=404)
         identity = _identity(summary, encoded, target, account_id)
         payload = await self.adapter._get_data(client, "/season/total/heroes/summary", {**params, "mode": 0}, token)
+        if "basic_info" in payload:
+            _identity(payload, encoded, target, account_id)
+        if not _lifetime_scope(summary, mode) or not _lifetime_scope(payload, mode):
+            raise ModuleError(error="mini_program_scope_mismatch",
+                              message="小程序返回的赛季或模式与生涯查询不一致。", status_code=502)
         if not isinstance(payload.get("hero_summaries"), list):
             raise ModuleError(error="mini_program_invalid_response", message="小程序未返回英雄生涯列表。", status_code=502)
         heroes = rows(payload["hero_summaries"])
@@ -109,7 +132,7 @@ class CareerCompareModule:
                 if mode == "competitive":
                     detail = next((item for item in rows(legacy.get("competitive_plays"))
                                    if str(item.get("season_id")) == "total"), None)
-                detail = detail if isinstance(detail, dict) else {}
+                detail = detail if isinstance(detail, dict) and _lifetime_scope(detail, mode) else {}
                 supplemental = {str(h.get("hero_id")): h for h in rows(detail.get("hero_summaries"))}
                 heroes = [dict(h) for h in heroes]
                 for hero in heroes:
@@ -130,7 +153,7 @@ class CareerCompareModule:
         params = {"account_id": encoded, "season_id": "total",
                   "type": MODE_TYPES[mode], "hero_id": hero["hero_id"]}
         endpoints = []
-        if not hero.get("summary") or not hero.get("hero_specific_summary"):
+        if not rows(hero.get("summary")) or not rows(hero.get("hero_specific_summary")):
             endpoints.append(("summary", ("summary", "hero_specific_summary")))
         chart = hero.get("hexagon_chart")
         if not isinstance(chart, dict) or not rows(chart.get("dimensions")):
@@ -143,17 +166,21 @@ class CareerCompareModule:
                     _identity(detail, encoded, side["player"]["display_name"], account_id)
                 basic = detail.get("hero_basic_info")
                 basic = basic if isinstance(basic, dict) else {}
-                returned_id = basic.get("hero_id", detail.get("hero_id"))
-                if returned_id is not None and str(returned_id) != str(hero["hero_id"]):
+                if any(str(value) != str(hero["hero_id"]) for value in
+                       (basic.get("hero_id"), detail.get("hero_id")) if value is not None):
                     raise ModuleError(error="mini_program_target_mismatch",
                                       message="小程序返回的英雄与查询目标不一致。", status_code=502)
-                if detail.get("season_id") not in (None, "total"):
-                    side["notes"].append("英雄详情返回了单赛季数据，已从生涯统计中排除。")
+                if not _lifetime_scope(detail, mode):
+                    side["notes"].append("英雄详情的赛季或模式不符，已从生涯统计中排除。")
                     continue
                 if not detail.get("found_no_data"):
                     for key in fields:
-                        if detail.get(key) and (not hero.get(key) or key == "hexagon_chart"):
-                            hero[key] = detail[key]
+                        value = detail.get(key)
+                        if key == "hexagon_chart":
+                            if isinstance(value, dict) and rows(value.get("dimensions")):
+                                hero[key] = value
+                        elif rows(value) and not rows(hero.get(key)):
+                            hero[key] = rows(value)
                 if not any(detail.get(key) for key in fields) or detail.get("found_no_data"):
                     side["notes"].append("部分英雄详细统计或雷达暂无数据，仅显示已返回的生涯统计。")
             except ModuleError as exc:

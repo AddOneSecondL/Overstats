@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PIL import Image
 
+from .combat import MIN_HOURS
 from .render import (INK, MUTED, NAVY, PALE, PALETTES, SCALE, WIDTH, _Surface,
                      _fmt, _pct, _polygon)
 
@@ -66,11 +67,18 @@ def _header(s, data, hero, palette):
     if measured:
         title = hero["name"] + "   /   " + measured["title"]
         line = "     ".join(m["axis"] + " " + _delta(m["delta_pct"]) for m in measured["evidence"])
-        note = f'实战副称号    ·    每10分钟的以上指标均比同英雄中位数高至少 10%'
+        note = "实战副称号    ·    该英雄满 5 小时，以上指标均比同英雄中位数高至少 10%"
+    elif hero.get("skill_contrast"):
+        contrast = hero["skill_contrast"]
+        title = hero["name"] + "   /   技能对照"
+        line = f'每10分钟{contrast["label"]}  {_num(contrast["personal"])}    ·    样本均值 {_num(contrast["sample_mean"])}'
+        note = f'该英雄共 {_fmt(hero["hours"])} 小时    /    对照 {contrast["sample_count"]} 条匿名记录'
     else:
         title = hero["name"] + "   /   实战侧写"
-        line = _record(hero)
-        note = "同英雄可比数据不足或未触发组合条件，保留实际记录。"
+        line = "主称号    ·    " + data["persona"]["title"]
+        note = ("基础档案还未达到判定条件，先看看已记录的表现。" if data["persona"]["status"] != "ready"
+                else "该英雄时长不到 5 小时，暂不判定副称号。" if hero["hours"] < MIN_HOURS
+                else "实战副称号需至少两项相关指标超过同英雄中位数 10%。")
     s.fit(LEFT - 3, 64, title, 785, size=48, color=WHITE, bold=True)
     s.fit(LEFT, 141, line, 773, size=26, color=light, bold=True)
     s.fit(LEFT, 194, note, 777, size=20, color="#C0D1E8")
@@ -91,7 +99,7 @@ def _common(s, y, hero, rows, bar):
         if has_role:
             columns.append(("同职均值", "other", 1))
         if has_sample:
-            columns.append(("库均值 (条)", "sample", 1.5))
+            columns.append(("样本均值 (条)", "sample", 1.5))
         if has_median:
             columns.extend([("中位数", "reference", 1), ("较中位", "delta", 1)])
         if has_top:
@@ -123,11 +131,25 @@ def _common(s, y, hero, rows, bar):
                       color=color, bold=key in ("personal", "delta"), anchor="ra")
             y += 46
         y += 24
+        split = hero.get("benchmark_split")
+        if split:
+            ref, own = split["vs_median_pct"], split["vs_other_role_pct"]
+            comparison = (f'{hero["name"]}的{split["axis"]}比同英雄中位数{"高" if ref > 0 else "低"} {_pct(abs(ref))}，'
+                          f'比你其他{hero["role"]}的均值{"高" if own > 0 else "低"} {_pct(abs(own))}。')
+            s.fit(53, y, comparison, 1010, size=22, color=INK, bold=True)
+            y += 38
+        other = hero["record"].get("other_role_win_rate")
+        if other:
+            pp = other["difference_pp"]
+            diff = f'{"高" if pp > 0 else "低"} {_num(abs(pp))} 个百分点' if pp else "持平"
+            s.fit(53, y, f'你其他 {other["heroes"]} 位{hero["role"]}按场次加权的胜率为 {_pct(other["value"], 2)}，'
+                  f'{hero["name"]}与之相比{diff}。', 1010, size=20, color=MUTED)
+            y += 31
         if has_role:
             s.fit(53, y, f'同职均值取你其他{hero["role"]}英雄的时长加权平均，每项至少 5 小时。', 1010, size=19, color=MUTED)
             y += 30
         if has_median or has_top:
-            s.fit(53, y, "中位数和前 20% 线来自小程序同英雄、同模式的生涯雷达，未按段位细分。", 1010, size=19, color=MUTED)
+            s.fit(53, y, "中位数和前 20% 线来自小程序同英雄、同模式的生涯雷达，样本段位构成未知。", 1010, size=19, color=MUTED)
             y += 30
     if hero["radar_axes"]:
         texts = [f'{m["axis"]} {_num(m["personal"])}（中位 {_num(m["median"])}）' for m in hero["radar_axes"]]
@@ -136,19 +158,49 @@ def _common(s, y, hero, rows, bar):
     return y + 23
 
 
+def _tempo(s, y, items, ink):
+    if not items:
+        return y
+    width = (RIGHT - LEFT) / len(items)
+    s.box((LEFT, y, RIGHT, y + 138), WHITE, 17)
+    for i, item in enumerate(items):
+        x = LEFT + width * i + 25
+        if i:
+            s.line(x - 25, y + 20, x - 25, y + 118)
+        ratio = item["unit"] == "%"
+        s.fit(x, y + 14, item["label"], width - 40, size=20, color=MUTED, bold=True)
+        value = _pct(item["value"]) if ratio else _fmt(item["value"]) + " 秒"
+        s.text(x, y + 44, value, 29, INK, True)
+        delta = item["difference"]
+        if delta is None:
+            label = "同职时长不足"
+        elif abs(delta) < .05:
+            label = "与同职均值持平"
+        else:
+            change = ("高" if delta > 0 else "低") if ratio else ("多" if delta > 0 else "少")
+            label = f'比同职{change} {_fmt(abs(delta))}' + (" 个百分点" if ratio else " 秒")
+        s.fit(x, y + 92, label, width - 44, size=18, color=ink if delta is not None else MUTED)
+    return y + 168
+
+
 def _special_rows(hero, pinned):
     # Never promote a lifetime total, maximum or accuracy percentage to a rate.
-    chosen = [r for r in hero["specialties"]
-              if any(r.get(k) is not None for k in ("per_ten", "total", "peak", "ratio_pct", "peak_pct"))
+    chosen = [r for r in hero["specialties"] if not r.get("unit_caution")
               and (r.get("per_ten") is not None or r.get("total") is not None
                    or r.get("ratio_pct") is not None or (r.get("peak") or r.get("peak_pct") or 0) > 0)]
-    return chosen if pinned else chosen[:4]
+    if pinned or len(chosen) <= 4:
+        return chosen
+    selected = chosen[:4]
+    contrast = hero.get("skill_contrast")
+    if contrast and not any(r["label"] == contrast["label"] for r in selected):
+        selected[-1] = next(r for r in chosen if r["label"] == contrast["label"])
+    return selected
 
 
 def _skill_hint(row):
     source = row.get("skill")
     if not source:
-        return ""
+        return row.get("skill_note", "")
     # Prefer a tag which actually contributed to the selected card.
     tags = row["persona_tags"] or source["tags"]
     return source["name"] + ("  /  " + tags[0] if tags else "")
@@ -156,14 +208,18 @@ def _skill_hint(row):
 
 def _special_box(s, y, hero, rows, use_means):
     palette = PALETTES.get(hero.get("role"), PALETTES["重装"])
-    height = 144 + len(rows) * 69
+    contrast = hero.get("skill_contrast")
+    ratios = [r for r in rows if r.get("relative_to_hero", {}).get("per_100", 0) > 0]
+    example = max(ratios, key=lambda r: r["relative_to_hero"]["per_100"], default=None)
+    height = 144 + len(rows) * 69 + (50 if contrast or example else 0)
     s.box((LEFT, y, RIGHT, y + height), WHITE, 18)
     s.portrait(hero, 73, y + 18, 58)
     s.fit(146, y + 27, hero["name"], 215, size=28, bold=True)
     s.fit(1043, y + 33, _record(hero), 660, size=20, color=MUTED, anchor="ra")
-    headings = [(78, "特色数据"), (470, "每10分钟"), (619, "累计"), (759, "单场最佳"),
-                (925, "库均值 (条)"), (1044, "较均值")] if use_means else [
-                    (78, "特色数据"), (640, "每10分钟"), (840, "累计"), (1044, "单场最佳")]
+    lifetime_label = "生涯" if any(r.get("ratio_pct") is not None for r in rows) else "累计"
+    headings = [(78, "特色数据"), (470, "每10分钟"), (619, lifetime_label), (759, "单场最佳"),
+                (925, "样本均值 (条)"), (1044, "较均值")] if use_means else [
+                    (78, "特色数据"), (640, "每10分钟"), (840, lifetime_label), (1044, "单场最佳")]
     for x, title in headings:
         s.text(x, y + 91, title, 19, MUTED, anchor="ra" if x != 78 else None)
     yy = y + 128
@@ -191,33 +247,80 @@ def _special_box(s, y, hero, rows, use_means):
             s.fit(headings[i + 1][0], yy + 17, text, width, size=22, minimum=15,
                   color=color, bold=i in (0, 4), anchor="ra")
         yy += 69
+    if contrast:
+        delta = contrast["delta_pct"]
+        amount = _num(abs(contrast["difference"]))
+        gap = ("多" if delta > 0 else "少") + " " + amount if amount != "0" else "基本持平"
+        context = "相对差距最大的是" if contrast["compared_count"] > 1 else "可对照的是"
+        s.line(76, yy, 1044, yy)
+        s.fit(77, yy + 13, f'{context}「{contrast["label"]}」，每10分钟与 {contrast["sample_count"]} 条同英雄记录的均值相比{gap}。',
+              965, size=20, color=palette[2], bold=True)
+    elif example:
+        ratio = example["relative_to_hero"]
+        s.line(76, yy, 1044, yy)
+        s.fit(77, yy + 13, f'按每 10 分钟数据折算，「{example["label"]}」约为总{ratio["axis"]}的 '
+              f'{_pct(ratio["per_100"])}（{_num(example["per_ten"])} ÷ {_num(ratio["personal"])}）。',
+              965, size=20, color=palette[2], bold=True)
     return y + height + 14
+
+
+def _examples(s, y, examples):
+    if not examples:
+        return y
+    s.box((LEFT, y, RIGHT, y + 117 + 53 * len(examples)), WHITE, 18)
+    s.text(76, y + 15, "其他英雄的技能对照", 24, INK, True)
+    s.text(1043, y + 19, "各取一项记录数最多的指标", 19, MUTED, anchor="ra")
+    s.text(76, y + 63, "英雄", 19, MUTED)
+    s.text(326, y + 63, "特色数据", 19, MUTED)
+    for x, label in ((690, "每10分钟"), (893, "样本均值 (条)"), (1043, "较均值")):
+        s.text(x, y + 63, label, 19, MUTED, anchor="ra")
+    y += 100
+    for example in examples:
+        s.line(76, y, 1044, y)
+        mean = example["sample_mean"]
+        s.fit(76, y + 10, f'{example["hero"]}  ·  {_fmt(example["hours"])} h', 232, size=21, bold=True)
+        s.fit(326, y + 10, example["label"], 251, size=21, bold=True)
+        s.fit(690, y + 10, _num(example["per_ten"]), 105, size=22, bold=True, anchor="ra")
+        s.fit(893, y + 10, _sample(mean), 189, size=22, color=MUTED, anchor="ra")
+        s.fit(1043, y + 10, _delta(mean["delta_pct"]), 137, size=22,
+              color=_tint(mean["delta_pct"]), bold=True, anchor="ra")
+        y += 53
+    return y + 31
 
 
 def _specials(s, y, data, panels, bar):
     info = data["combat"]["sample"]
+    examples = info.get("examples", [])
     selected = [r for _, rows in panels for r in rows]
-    has_means = any((r.get("sample_mean") or {}).get("value") is not None for r in selected)
+    visible = selected + [r for r in data["statistics"] if r["hero"] == data["combat"]["focus"]]
+    has_means = bool(examples) or any((r.get("sample_mean") or {}).get("value") is not None for r in visible)
+    short = any((r.get("sample_mean") or {}).get("status") == "short_duration" for r in visible)
     y = _section(s, y, "英雄特色数据", "浅色小字标出技能及 F1 标签", bar)
     if not panels:
         s.text(53, y, "暂未取得该英雄的特色数据，保留已核对的其他指标。", 22, MUTED)
         y += 48
     for hero, rows in panels:
-        y = _special_box(s, y, hero, rows, has_means)
+        y = _special_box(s, y, hero, rows, any((r.get("sample_mean") or {}).get("value") is not None for r in rows))
     if any(r.get("rate_caution") for r in selected):
-        s.text(52, y, "*  每10分钟显示为零，但有正值纪录，可能受取整或统计口径影响。", 19, MUTED)
+        s.text(52, y, "*  每10分钟显示为零，但有正值记录，可能受取整或统计口径影响。", 19, MUTED)
         y += 31
-    if has_means or any((r.get("sample_mean") or {}).get("value") is not None for r in data["statistics"]
-                        if r["hero"] == data["combat"]["focus"]):
-        s.fit(53, y, "库均值取同英雄每10分钟匿名样本的算术平均，混合模式、赛季和段位。括号内为记录条数。", 1014,
+    y = _examples(s, y, examples)
+    if has_means:
+        s.fit(53, y, "样本均值取本地同英雄每10分钟记录的算术平均，混合模式、赛季和段位。括号内为记录条数。", 1014,
               size=19, color=MUTED)
-        s.fit(53, y + 31, "少于 2 条不显示均值，少于 5 条或均值为零不计算差异。缺失项以横线表示。", 1014,
+        s.fit(53, y + 31, "英雄出场时长中位数须满 3 分钟。至少 2 条显示均值，至少 5 条且均值大于零才计算差异。", 1014,
               size=19, color=MUTED)
         y += 62
+    elif short:
+        s.fit(53, y, "同英雄样本的出场时长中位数不足 3 分钟，折算误差可能很大，已隐藏对应均值。", 1014,
+              size=19, color=MUTED)
+        y += 31
     elif panels:
-        message = {"disabled": "本地统计已关闭", "different_mode": "角斗领域不使用常规对局库均值",
+        message = {"disabled": "本地统计已关闭", "different_mode": "角斗领域不使用常规对局样本",
                    "unavailable": "匿名样本库暂时不可用"}.get(info["status"], "当前指标没有足够的同英雄匿名样本")
-        s.fit(53, y, message + "，仅列个人数据。", 1014, size=19, color=MUTED)
+        if data.get("is_demo"):
+            message = "模拟数据不与本地真实样本比较"
+        s.fit(53, y, message + "，特色数据仅列个人记录。", 1014, size=19, color=MUTED)
         y += 31
     return y + 21
 
@@ -227,23 +330,70 @@ def _rollup(s, y, data, bar):
     if not items:
         return y
     y = _section(s, y, "整个英雄池的表现", "每 10 分钟   /   按你的英雄时长加权", bar)
-    s.box((LEFT, y, RIGHT, y + 75 + 47 * len(items)), WHITE, 18)
+    s.box((LEFT, y, RIGHT, y + 75 + 49 * len(items)), WHITE, 18)
     s.text(76, y + 18, "指标", 20, MUTED)
-    for x, label in ((448, "覆盖时长"), (645, "个人均值"), (865, "中位数加权"), (1042, "差距")):
+    for x, label in ((380, "覆盖时长"), (526, "高于中位"), (700, "个人均值"), (875, "中位数加权"), (1042, "差距")):
         s.text(x, y + 18, label, 20, MUTED, anchor="ra")
     s.line(75, y + 55, 1044, y + 55)
     y += 59
     for item in items:
         label = item["axis"] + ("（支援）" if item["scope"] == "支援" else "")
         s.text(77, y + 6, label, 22, INK, True)
-        s.fit(448, y + 6, f'{item["hero_count"]} 位 · {_fmt(item["hours"])} h', 200, size=20, color=MUTED, anchor="ra")
-        s.text(645, y + 6, _num(item["personal_mean"]), 22, INK, True, "ra")
-        s.text(865, y + 6, _num(item["weighted_median_reference"]), 22, MUTED, anchor="ra")
+        s.fit(380, y + 6, f'{_fmt(item["hours"])} h', 140, size=20, color=MUTED, anchor="ra")
+        s.fit(526, y + 6, f'{item["above_median"]} / {item["hero_count"]} 位', 136, size=20, color=MUTED, anchor="ra")
+        s.fit(700, y + 6, _num(item["personal_mean"]), 160, size=22, color=INK, bold=True, anchor="ra")
+        s.fit(875, y + 6, _num(item["weighted_median_reference"]), 158, size=22, color=MUTED, anchor="ra")
         s.fit(1042, y + 6, _delta(item["delta_pct"]), 162, size=22, color=_tint(item["delta_pct"]), bold=True, anchor="ra")
-        y += 47
+        y += 49
+    leaders = [r for r in items if r.get("impact")]
+    if leaders:
+        highlight = max(leaders, key=lambda r: abs(r["impact"]["change_pp"]))
+        lead = highlight["impact"]
+        axis = highlight["axis"] + ("（支援）" if highlight["scope"] == "支援" else "")
+        s.fit(53, y + 31, f'逐一排除满 5 小时的英雄，{lead["hero"]}对{axis}影响最大。去掉后，差距从 '
+              f'{_delta(highlight["delta_pct"])} 变为 {_delta(lead["without_hero_pct"])}。', 1014,
+              size=22, color=INK, bold=True)
+        y += 40
     s.fit(53, y + 30, "每项只对照双方都有数据的英雄，按相同的时长比例加权。治疗只统计支援。", 1014,
           size=19, color=MUTED)
     return y + 87
+
+
+def _roles(s, y, data, palette):
+    roles = data["combat"].get("role_radar", [])
+    if not roles:
+        return y
+    _, bar, ink = palette
+    y = _section(s, y, "同职责雷达对照", "小程序原值    /    同模式、同职责中位数", bar)
+    columns = ("消灭", "助攻", "伤害", "治疗", "存活", "协防")
+    s.box((LEFT, y, RIGHT, y + 74 + 118 * len(roles)), WHITE, 18)
+    s.text(77, y + 16, "职责", 21, MUTED)
+    for i, label in enumerate(columns):
+        s.text(332 + 142 * i, y + 16, label, 20, MUTED, anchor="ra")
+    y += 56
+    for entry in roles:
+        s.line(76, y, 1044, y)
+        s.text(77, y + 11, entry["role"], 24, INK, True)
+        if entry["games"] is not None:
+            s.fit(77, y + 47, f'{entry["games"]:,} 场', 125, size=18, color=MUTED)
+        if entry["win_rate"] is not None:
+            s.fit(77, y + 77, "胜率 " + _pct(entry["win_rate"]), 130, size=17, color=MUTED)
+        values = {r["axis"]: r for r in entry["axes"]}
+        for i, label in enumerate(columns):
+            x = 332 + 142 * i
+            r = values.get(label)
+            if not r:
+                s.text(x, y + 44, "—", 20, MUTED, anchor="ra")
+                continue
+            s.fit(x, y + 11, _num(r["personal"]), 125, size=22, bold=True, anchor="ra")
+            s.fit(x, y + 46, "中位 " + _num(r["median"]), 126, size=17, color=MUTED, anchor="ra")
+            marker = "◆ " if r["reaches_top20"] else ""
+            delta = r["delta_pct"]
+            s.fit(x, y + 76, marker + _delta(delta), 126, size=19, color=_tint(delta), bold=True, anchor="ra")
+        y += 118
+    s.fit(53, y + 35, "◆ 达到该职责的前 20% 参考线。存活和协防沿用雷达原值，各职责独立比较。", 1015,
+          size=19, color=ink)
+    return y + 94
 
 
 def _depth(s, y, data, palette):
@@ -317,12 +467,18 @@ def render_detail(data):
         if rows:
             panels.append((hero, rows))
     palette = PALETTES.get(focus["role"], PALETTES["重装"])
-    height = 2440 + sum(160 + 69 * len(rows) for _, rows in panels)
+    height = 2750 + sum(210 + 69 * len(rows) for _, rows in panels)
+    if combat["sample"].get("examples"):
+        height += 135 + 53 * len(combat["sample"]["examples"])
+    if combat.get("role_radar"):
+        height += 220 + 118 * len(combat["role_radar"])
     s = _Surface(height=height)
     y = _header(s, data, focus, palette)
     y = _common(s, y, focus, data["statistics"], palette[1])
+    y = _tempo(s, y, combat["tempo"], palette[2])
     y = _specials(s, y, data, panels, palette[1])
     y = _rollup(s, y, data, palette[1])
+    y = _roles(s, y, data, palette)
     y = _depth(s, y, data, palette)
     s.line(LEFT, y, RIGHT, y, "#CCD6E2")
     s.text(LEFT, y + 20, "OVERSTATS    /    CAREER", 18, MUTED, True)

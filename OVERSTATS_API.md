@@ -1352,6 +1352,16 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 
 `player` 支持九位数字 ID 或完整战网名称，`mode` 为 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。只读全生涯累计，不支持指定赛季、开放或 6v6。F1 构建 155905 覆盖 55 位英雄。
 
+可选 `view` 取 `full`（默认完整长图）、`card`（主卡）或 `detail`（实战页）。`hero` 支持中文名、别名或英文标识，只改变详情聚焦的英雄。指定英雄没有正时长记录返回 404。JSON 始终返回完整分析。单独查看回声实战页的图片请求体如下。
+
+```json
+{"player":"Player#12345","mode":"quick","hero":"echo","view":"detail","xcxtoken":"<XCXTOKEN>"}
+```
+
+`heroes[].specialties` 给出英雄特色数据、F1 来源、每 10 分钟、累计和单场最佳。小程序的同英雄中位数与前 20% 线在 `statistics`，个人其他同职责英雄的时长加权均值在 `other_role_mean`。`sample_mean` 使用本地匿名混合模式、赛季和段位的同英雄记录，不能代表全服。出场时长中位数满 3 分钟、至少 2 条记录才显示样本均值，至少 5 条且均值大于零才计算相对差异。
+
+`combat` 包含实战副称号、目标时间、职责雷达、按英雄时长加权的表现和样本覆盖信息。`dimensions.mechanics` 给出六类 F1 机制覆盖及移除最常用英雄后的变化。缺失数据不按零处理。
+
 主称号按职责、子职责、F1 武器与技能标签匹配。可在 `persona.evidence` 查看分项时长、得分和命中的技能，在 `persona.f1` 查看构建号与标签覆盖率。`persona.bonus` 是可选彩蛋，`persona.alternate` 是排除最常用英雄后的重算结果。原有 `heroes`、`dimensions`、`statistics`、`data_overlay` 和 `notes` 仍保留。匹配分只描述英雄偏好。票据仅通过请求体传入。
 
 完整口径与维护说明见 [生涯人格模块](src/modules/career_personality/README.md)。

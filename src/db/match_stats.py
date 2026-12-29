@@ -305,13 +305,14 @@ class IDPoolDB:
                 return {}
             rows = conn.execute(
                 f"""SELECT hero_guid, statmap_name, sample_count,
-                           CASE WHEN sample_count >= 2 THEN avg_value END
+                           CASE WHEN sample_count >= 2 THEN avg_value END,
+                           CASE WHEN sample_count >= 2 THEN median_value END
                     FROM {COMP_DATA_SUMMARY_TABLE}
                     WHERE rank_bucket_key = ? AND hero_guid IN ({params})""",
                 (OVERALL_RANK_BUCKET_KEY, *heroes),
             )
-            return {(str(hero), str(stat)): {"count": count, "avg": avg}
-                    for hero, stat, count, avg in rows}
+            return {(str(hero), str(stat)): {"count": count, "avg": avg, "median": median}
+                    for hero, stat, count, avg, median in rows}
         finally:
             conn.close()
 

@@ -8,10 +8,11 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
-from .combat import analyze_combat, pool_depth, tool_coverage
+from .combat import MIN_GAP, MIN_HOURS, analyze_combat, pool_depth, tool_coverage
 from .persona import build_persona
 from .specialties import (
-    basic_record, collect_specialties, indexed_radar, radar_axes, relative_delta, valid_top20,
+    basic_record, collect_specialties, indexed_radar, objective_times, radar_axes, relative_delta,
+    role_radar, valid_top20,
 )
 
 
@@ -20,8 +21,6 @@ ROLE_NAMES = {"Tank": "重装", "Damage": "输出", "Support": "支援",
               "重装": "重装", "输出": "输出", "支援": "支援"}
 MODE_NAMES = {"quick": "快速比赛", "competitive": "竞技比赛",
               "stadium_quick": "角斗领域快速", "stadium_competitive": "角斗领域竞技"}
-MIN_OVERLAY_HOURS = 5
-OVERLAY_DELTA = 10
 AXES = {"伤害": "对英雄伤害量", "消灭": "消灭", "助攻": "助攻", "治疗": "治疗量"}
 
 
@@ -98,12 +97,13 @@ def _statistics(raw, hero, axes):
     for item in _rows(raw.get("summary")):
         name = str(item.get("item_name") or "").strip()
         explicit_per_ten = name.startswith(("每10分钟", "每十分钟"))
-        if str(item.get("item_type")) != "3" and not explicit_per_ten:
+        kind = str(item.get("item_type") or "")
+        if kind in ("2", "4") or (kind != "3" and not explicit_per_ten):
             continue
         name = name.removeprefix("每10分钟").removeprefix("每十分钟")
         # A percentage, elapsed duration, or per-match unit cannot be a count/rate.
         unit = str(item.get("item_unit") or "").strip()
-        if any(word in unit for word in ("%", "秒", "场", "每分钟", "/分钟")):
+        if unit not in ("", "次", "人", "点", "每10分钟", "次/10分钟", "伤害/10分钟", "治疗/10分钟"):
             continue
         if name in AXES.values() or name in {"阵亡", "单独消灭", "最后一击"}:
             value = _number(item.get("item_value"))
@@ -151,7 +151,7 @@ def _overlay(statistics, heroes, total):
                                         if row["relative_to_reference_pct"] is not None))
     tags, evidence = [], []
     for name in comparison_heroes:
-        if by_name[name]["hours"] < MIN_OVERLAY_HOURS:
+        if by_name[name]["hours"] < MIN_HOURS or by_name[name]["role_mismatch"]:
             continue
         measured = {row["axis"]: row for row in statistics if row["hero"] == name
                     and row["relative_to_reference_pct"] is not None}
@@ -160,7 +160,8 @@ def _overlay(statistics, heroes, total):
                 # Tank/damage healing may be self-healing, not support to teammates.
                 continue
             selected = [measured.get(axis) for axis in axes]
-            if all(row is not None and row["relative_to_reference_pct"] >= OVERLAY_DELTA for row in selected):
+            if all(row is not None and row["personal"] * 100 >= row["reference"] * (100 + MIN_GAP)
+                   for row in selected):
                 tags.append({"hero": name, "label": label, "hours": by_name[name]["hours"]})
                 evidence.extend(deepcopy(selected))
     covered = sum(by_name[name]["hours"] for name in comparison_heroes)
@@ -172,7 +173,7 @@ def _overlay(statistics, heroes, total):
             "reference_note": "参考为小程序返回的中位数；样本覆盖范围与段位构成未披露。"}
 
 
-def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=None):
+def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=None, role_charts=None):
     """Build a credential-free report. The caller supplies one mode's total records."""
     if mode not in MODE_NAMES:
         raise ValueError("Unsupported career-personality mode")
@@ -267,10 +268,12 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
         raw = raw_by_name[hero["name"]]
         radar = indexed_radar(raw)
         hero["record"] = basic_record(raw)
+        hero["objective_seconds"] = objective_times(raw)
         hero["specialties"] = collect_specialties(raw, hero, relevant_tags)
         hero["radar_axes"] = radar_axes(radar)
         statistics.extend(_statistics(raw, hero, radar))
     combat = analyze_combat(heroes, statistics, persona, total, focus=focus)
+    combat["role_radar"] = role_radar(role_charts, dimensions["roles"]["hours"])
     return {"ok": True, "schema_version": 1, "is_demo": False, "data_source": "mini_program",
             "scope": "total", "mode": mode, "mode_label": MODE_NAMES[mode],
             "player": identity, "display_name": identity.get("display_name") or "玩家",

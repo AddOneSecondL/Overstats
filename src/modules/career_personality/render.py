@@ -109,11 +109,21 @@ class _Surface:
         return self.draw.textlength(str(text), font=_font(size, bold)) / SCALE
 
     def fit(self, x, y, text, available, size=24, minimum=15, **kwargs):
-        text = str(text)
-        while self.width(text, size, kwargs.get("bold", False)) > available and size > minimum:
+        text = " ".join(str(text).splitlines())
+        bold = kwargs.get("bold", False)
+        if len(text) > 256:
+            text = text[:255] + "…"
+        while size > minimum and self.width(text, size, bold) > available:
             size -= 1
-        while text and self.width(text, size, kwargs.get("bold", False)) > available:
-            text = text[:-2] + "…" if len(text) > 1 else ""
+        if self.width(text, size, bold) > available:
+            lo, hi = 0, len(text)
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if self.width(text[:mid] + "…", size, bold) <= available:
+                    lo = mid
+                else:
+                    hi = mid
+            text = text[:lo] + "…"
         self.text(x, y, text, size=size, **kwargs)
 
     def line(self, x1, y1, x2, y2, color=PALE):
@@ -278,6 +288,35 @@ def _extras(s, persona, palette, y):
     return y + 244
 
 
+def _spotlight(s, hero, palette, y):
+    """Show one skill record from the anchor without including it in the score."""
+    stat = next((r for r in hero.get("specialties", ()) if r["key"] == hero.get("spotlight_key")), None)
+    if not stat:
+        return y
+    skill = stat["skill"]["name"]
+    title = f'{hero["name"]}  /  {skill}'
+    evidence = "命中标签  ·  " + "、".join(stat["persona_tags"]) if stat["persona_tags"] else "英雄特色数据"
+    if stat.get("event"):
+        if stat["persona_tags"]:
+            title += "  /  " + stat["persona_tags"][0]
+        seconds = stat["event"]["seconds_per_event"]
+        duration = f"{_fmt(seconds / 60)} 分钟" if seconds >= 60 else f"{_fmt(seconds)} 秒"
+        evidence = f'平均约每 {duration}{stat["event"]["line"]}'
+    s.box((47, y, 1073, y + 107), "#FFFFFF", 19)
+    s.fit(75, y + 15, title, 319, size=24, bold=True, color=palette[2])
+    s.fit(75, y + 56, evidence, 319, size=20, color=MUTED)
+    s.line(417, y + 21, 417, y + 86)
+    parts = []
+    if stat.get("total") is not None:
+        parts.append("累计 " + _fmt(stat["total"], 2))
+    if stat.get("peak") is not None and not stat.get("peak_caution"):
+        parts.append("单场最多 " + _fmt(stat["peak"], 2))
+    parts.append("英雄时长 " + _fmt(hero["hours"]) + " 小时")
+    s.fit(450, y + 15, f'每 10 分钟{stat["label"]}  {_fmt(stat["per_ten"], 2)}', 593, size=25, bold=True)
+    s.fit(450, y + 56, "    ·    ".join(parts), 593, size=20, color=MUTED)
+    return y + 128
+
+
 def _render_card(data):
     """Render an offline PNG from analyze_career output, including pending states."""
     s = _Surface()
@@ -289,6 +328,7 @@ def _render_card(data):
     y = _roster(s, data, heroes, 440)
     if p["status"] == "ready":
         y = _scorecard(s, p, palette, y)
+        y = _spotlight(s, hero, palette, y)
         y = _extras(s, p, palette, y)
     else:
         y += 24
@@ -304,6 +344,10 @@ def render_career_personality(data, *, view=None):
     """Return a compact card, a standalone breakdown or both as one PNG."""
     view = view or data.get("view") or "full"
     if view == "card" or not data.get("combat") or not data.get("heroes"):
+        return _render_card(data)
+    if (view == "full" and data["persona"]["status"] != "ready" and not data["statistics"]
+            and not data["combat"].get("role_radar")
+            and not any(h["specialties"] or h["radar_axes"] or h["objective_seconds"] for h in data["heroes"])):
         return _render_card(data)
     from .detail_render import render_detail
     detail = render_detail(data)
