@@ -1,6 +1,6 @@
 {
-  "version": "2026-10-27.v1",
-  "reviewed_at": "2026-10-27",
+  "version": "2026-12-29.v2",
+  "reviewed_at": "2026-12-29",
   "basis": "当前本地英雄配置与技能说明；权重为可维护的编辑规则，不是官方分类或竞技强度评价。",
   "weight_policy": {
     "kind": "editorial_heuristic",
@@ -3203,6 +3203,68 @@
         {
           "skill": "救赎恩典",
           "description": "发射无人机群，降低敌人的最大生命值，并为盟友提供过量生命值"
+        }
+      ],
+      "review_status": "editorial_from_local_skill_descriptions"
+    },
+    "哈德逊": {
+      "name": "哈德逊",
+      "hero_id": "207165582859044223",
+      "config_guid": "00000000057F.075",
+      "slug": "hudson",
+      "aliases": [
+        "0x02E000000000057F"
+      ],
+      "role": "输出",
+      "subrole": "专业",
+      "source_role_type": "dps",
+      "source_class": "Damage",
+      "weapon": {
+        "长枪": 0.15,
+        "短枪": 0.75,
+        "其他": 0.1
+      },
+      "tactics": {
+        "放狗": 0.55,
+        "地推": 0.35,
+        "消耗": 0.1
+      },
+      "mobility": 0.85,
+      "flank": 0.7,
+      "independence": 0.65,
+      "team_utility": 0.4,
+      "labels": [
+        "飞索切入",
+        "近身压制",
+        "目标侦察"
+      ],
+      "rationale": "飞檐索和大摆拳方便接近目标，挡雨伞可击退和挡伤，严密盯梢能发现争夺目标的敌人。",
+      "source": "res/query_tool.json#heroConfig/00000000057F.075/Loadouts",
+      "source_url": "https://overwatch.blizzard.com/en-us/heroes/hudson/",
+      "evidence": [
+        {
+          "skill": "审讯者",
+          "description": "一击射出四发弹药的手枪"
+        },
+        {
+          "skill": "挡雨伞",
+          "description": "撑开无懈可击的雨伞，击退敌人并阻挡伤害"
+        },
+        {
+          "skill": "严密盯梢",
+          "description": "正在占领或争夺目标机制的敌人会向你显示位置"
+        },
+        {
+          "skill": "飞檐索",
+          "description": "用飞索将手发射出去抓住地形，向前飞荡"
+        },
+        {
+          "skill": "大摆拳",
+          "description": "向前疾冲给敌人一拳 减缓其移动速度"
+        },
+        {
+          "skill": "关灯开揍",
+          "description": "发射一枚爆炸物，用黑暗笼罩敌人，限制其视野。加快哈德逊的攻击力和移动速度"
         }
       ],
       "review_status": "editorial_from_local_skill_descriptions"

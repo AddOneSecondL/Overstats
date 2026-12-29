@@ -450,10 +450,10 @@ body:not(.show-web) .web-only,
 #resetMatchFilters { margin-left: auto; }
 @media (max-width: 1260px) { #matchCriteria { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 620px) { #matchCriteria { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.match-heading, #matchTabs { display: flex; gap: 12px; align-items: center; margin: 16px 0; }
+.match-heading, .match-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 16px 0; }
 .match-heading h3 { margin: 0; }
 #matchList { container-type: inline-size; }
-#matchList .match-heading { flex-wrap: wrap; scroll-margin-top: 16px; }
+#matchList .match-heading { scroll-margin-top: 16px; }
 .battle-pager { display:flex; align-items:center; gap:10px; margin-left:auto; font-size:13px; color:var(--muted); }
 .battle-pager button { background:white; padding:6px 12px; }
 #matchList > .battle-pager { justify-content:center; margin:16px auto; }
@@ -518,23 +518,25 @@ body:not(.show-web) .web-only,
 .match-row strong { padding: 4px; border-radius: 6px; text-align: center; background: #e9eef4; }
 .match-row[data-result="胜利"] strong { background: #d8f5ef; color: #076654; }
 .match-row[data-result="战败"] strong, .match-row[data-result="失败"] strong { background: #ffebeb; color: #b03346; }
-#matchTabs { gap: 5px; padding: 5px; border-radius: 12px; background: #e1e9f4; width: fit-content; }
+#matchTabs { display: flex; align-items: center; gap: 5px; padding: 5px; border-radius: 12px; background: #e1e9f4; }
 #matchTabs button { border: 0; border-radius: 8px; padding: 9px 15px; background: transparent; color: var(--muted); }
 #matchTabs [aria-pressed=true] { background: white; color: var(--accent); box-shadow: 0 2px 5px #23497a18; }
 #matchContent { overflow: auto; border-radius: 12px; }
-#matchContent > img, #matchContent .report-sheet > img { display: block; width: 100%; max-width: 1440px; margin: auto; cursor: zoom-in; }
+#matchContent > img, #matchContent .report-sheet > img { display: block; width: 100%; cursor: zoom-in; }
 #matchContent > img.expanded { width: auto; min-width: 125%; max-width: none; cursor: zoom-out; }
 .live-meta { padding: 12px 14px; color: var(--muted); font-size: 13px; }
 .live-team { overflow-x: auto; }
-.report-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; margin-bottom:8px; }
-.report-tools button { background:white; padding:6px 10px; }
+.report-tools { display:flex; flex-wrap:wrap; gap:6px; margin-left:auto; }
+.report-tools:empty { display:none; }
+.report-tools button { min-width:70px; background:white; padding:6px 10px; }
 .report-tools [aria-pressed=true] { color:white; background:var(--accent); }
 .report-scroll { overflow:auto; border-radius:12px; max-height:82dvh; }
-.report-sheet { position:relative; max-width:1440px; margin:auto; }
-.report-sheet.expanded { width:max(130%, 1160px); max-width:none; }
-#matchContent .report-sheet > img { width:100%; max-width:none; }
+.report-sheet { position:relative; }
+.report-sheet.expanded { width:max(130%, 1160px); }
 #matchContent .report-sheet.expanded > img { cursor:zoom-out; }
 .report-sheet .sheet-region { min-height:0; }
+.report-sheet .player-region { border-radius:0; }
+.report-sheet .board-perk { border-radius:999px; }
 .report-sheet .sheet-region:is(:hover,:focus-visible) { box-shadow:inset 0 0 0 2px #94dcff; background:#99e1ff24; }
 .report-sheet .sheet-region[aria-pressed=true] { box-shadow:inset 0 0 0 2px #ffc657; background:#ffbe4829; }
 .live-team { --team: #185bad; --tint: #eaf3ff; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 12px; background: white; }
@@ -570,6 +572,10 @@ button.live-line, .live-head button { border: 0; color: inherit; background: tra
   .match-row time { font-size: 12px; }
   #matchTabs button { padding: 8px; }
   [data-preview-module="dashen-match"] #profileForm .primary-button { grid-column: 1 / -1; }
+}
+@media (max-width: 500px) {
+  #matchTabs, .report-tools { width: 100%; }
+  #matchTabs button, .report-tools button { flex: 1; }
 }
 .profile-sheet { position: relative; isolation: isolate; }
 .profile-roster {

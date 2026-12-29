@@ -173,10 +173,13 @@
                 <h3 id="matchTitle"></h3>
                 <button type="button" class="ghost-button hidden" id="matchMap">查看地图</button>
               </div>
-              <div id="matchTabs" class="hidden" role="group" aria-label="对局视图">
-                <button type="button" data-tab="board">单场对局</button>
-                <button type="button" data-tab="personal">个人数据</button>
-                <button type="button" data-tab="review">AI 锐评</button>
+              <div class="match-toolbar">
+                <div id="matchTabs" class="hidden" role="group" aria-label="对局视图">
+                  <button type="button" data-tab="board">单场对局</button>
+                  <button type="button" data-tab="personal">个人数据</button>
+                  <button type="button" data-tab="review">AI 锐评</button>
+                </div>
+                <div id="matchTools" class="report-tools"></div>
               </div>
               <div id="matchContent"></div>
             </div>

@@ -9,6 +9,7 @@ from ..map_modes import draw_map_mode_icon
 from ..subroles import draw_subrole_badge, get_subrole
 
 from ..hero_portrait import portrait_backdrop
+from .progression import hero_art, level_badge
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
@@ -747,32 +748,17 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
         center_x = tile_x + tile_w // 2
         hero_info = _find_hero(config, row.hero_guid)
         hero_name = str(hero_info.get("name") or row.payload.get("heroName") or row.hero_guid)
-        ring_color = _readable_hero_color(_resolve_row_hero_color(config, row, hero_name))
         _hero_region(draw, tile_x, tile_y, tile_w, tile_h, hero_name, row)
         title_text = hero_name if row.hero_level <= 0 else f"{hero_name} {row.hero_level}{STR_LEVEL_SUFFIX}"
         draw.rounded_rectangle((tile_x, tile_y, tile_x + tile_w, tile_y + tile_h), radius=RADIUS_TILE + 4, fill=C.SURFACE_SUNKEN)
 
-        icon = None
-        for candidate_url in (
-            row.payload.get("heroIconUrl"),
-            hero_info.get("smallIconUrl"),
-            hero_info.get("ddHeroIcon"),
-            hero_info.get("icon"),
-        ):
-            icon = _load_remote_asset_image(candidate_url, category="heroes")
-            if icon is not None:
-                break
-        portrait_size = 124
-        portrait_x = center_x - portrait_size // 2
-        portrait_y = tile_y + 12
-        if icon is not None:
-            _paste_circle(canvas, draw, icon, portrait_x, portrait_y, portrait_size, ring_color, 5)
-            draw_subrole_badge(canvas, hero_info, portrait_x + portrait_size - 24, portrait_y + portrait_size - 36, 32)
+        art = hero_art(row.hero_guid, row.hero_level, lambda: _hero_portrait(hero_info, row.payload))
+        canvas.alpha_composite(art, (center_x - art.width // 2, tile_y - 3))
+        draw_subrole_badge(canvas, hero_info, center_x + 52, tile_y + 104, 32)
 
-        tier_icon = _load_level_tier_icon(_hero_level_tier(row.hero_level)) if row.hero_level > 0 else None
+        tier_icon = level_badge(row.hero_level, 64)
         if tier_icon is not None:
-            tier_icon = _resize_image(tier_icon, (64, 64))
-            canvas.paste(tier_icon, (center_x - 32, portrait_y + portrait_size - 28), tier_icon)
+            canvas.alpha_composite(tier_icon, (center_x - 32, tile_y + 183 - tier_icon.height))
 
         title_font = _fit_ui_font(draw, title_text, tile_w - 20, 25, 18, bold=True)
         draw.text((center_x, tile_y + tile_h - 50), title_text, font=title_font, fill=C.INK, anchor="mm")
@@ -900,10 +886,9 @@ def _draw_hero_usage_row(
         draw_subrole_badge(canvas, hero_info, x + 26, center_y + 1, 18)
 
     hero_level = max(0, _safe_int(row.hero_level))
-    tier_icon = _load_level_tier_icon(_hero_level_tier(hero_level)) if hero_level > 0 else None
+    tier_icon = level_badge(hero_level, 32)
     if tier_icon is not None:
-        tier_icon = _resize_image(tier_icon, (32, 32))
-        canvas.paste(tier_icon, (x + 50, center_y - 16), tier_icon)
+        canvas.alpha_composite(tier_icon, (x + 50, center_y - tier_icon.height // 2))
     draw.text((x + 88, center_y), _hero_level_display_text(hero_level), font=_ui_font(23, bold=True), fill=C.DRAW, anchor="lm")
 
     chip_x, chip_w = x + 176, 340
@@ -1223,18 +1208,6 @@ def _rank_level_from_score(score: int, *, rank_name: str = "") -> int:
     return rank_info_to_icon_level({"rankScore": score})
 
 
-def _hero_level_tier(hero_level: int) -> int:
-    if 0 <= hero_level < 25:
-        return 1
-    if 25 <= hero_level < 50:
-        return 2
-    if 50 <= hero_level < 75:
-        return 3
-    if 75 <= hero_level < 100:
-        return 4
-    return 5
-
-
 def _hero_level_display_text(hero_level: int) -> str:
     level = max(0, _safe_int(hero_level))
     return f"{level}{STR_LEVEL_SUFFIX}" if level > 0 else "--"
@@ -1249,18 +1222,6 @@ def _rank_tier_font(size: int) -> Any:
     return font
 
 
-def _load_level_tier_icon(level_tier: int) -> Any | None:
-    from PIL import Image
-
-    path = RESOURCE_DIR / "rank_flat" / f"lv_tier{level_tier}.png"
-    if not path.exists():
-        return None
-    try:
-        return Image.open(path).convert("RGBA")
-    except Exception:
-        return None
-
-
 def _normalize_role_type(role_type: Any) -> str:
     normalized = str(role_type or "").strip().lower()
     if normalized == "support":
@@ -1273,7 +1234,7 @@ def _hero_portrait(hero_info, payload):
                 hero_info.get("smallIconUrl"), hero_info.get("ddHeroIcon")):
         if url:
             image = _load_remote_asset_image(url, category="heroes")
-            if image is not None:
+            if image is not None and image.getbbox():
                 return image
     return None
 
@@ -1325,8 +1286,10 @@ def _load_ow_config() -> Dict[str, Any]:
 
 
 def _find_hero(config: Dict[str, Any], hero_guid: str) -> Dict[str, Any]:
+    if not hero_guid:
+        return {}
     for hero in config.get("heroList", []) or []:
-        if str(hero.get("heroGuid") or hero.get("heroId") or hero.get("guid") or hero.get("id") or "") == hero_guid:
+        if any(str(hero.get(field) or "") == hero_guid for field in ("heroGuid", "heroId", "guid", "id")):
             return hero
     return {}
 

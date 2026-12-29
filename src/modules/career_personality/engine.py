@@ -8,13 +8,18 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
+from .combat import analyze_combat, pool_depth, tool_coverage
+from .persona import build_persona
+from .specialties import (
+    basic_record, collect_specialties, indexed_radar, radar_axes, relative_delta, valid_top20,
+)
+
 
 ROLE_NAMES = {"Tank": "重装", "Damage": "输出", "Support": "支援",
               "tank": "重装", "dps": "输出", "healer": "支援",
               "重装": "重装", "输出": "输出", "支援": "支援"}
 MODE_NAMES = {"quick": "快速比赛", "competitive": "竞技比赛",
               "stadium_quick": "角斗领域快速", "stadium_competitive": "角斗领域竞技"}
-MIN_PERSONA_HOURS = 10
 MIN_OVERLAY_HOURS = 5
 OVERLAY_DELTA = 10
 AXES = {"伤害": "对英雄伤害量", "消灭": "消灭", "助攻": "助攻", "治疗": "治疗量"}
@@ -87,7 +92,7 @@ def _distribution(heroes, field, total):
             "eligible_hours": total, "covered_hours": covered, "coverage_pct": _pct(covered, total)}
 
 
-def _statistics(raw, hero):
+def _statistics(raw, hero, axes):
     """A radar median is usable only after its value matches the per-ten row."""
     per_ten = {}
     for item in _rows(raw.get("summary")):
@@ -101,10 +106,11 @@ def _statistics(raw, hero):
         if any(word in unit for word in ("%", "秒", "场", "每分钟", "/分钟")):
             continue
         if name in AXES.values() or name in {"阵亡", "单独消灭", "最后一击"}:
-            per_ten.setdefault(name, _number(item.get("item_value")))
-    chart = raw.get("hexagon_chart")
-    chart = chart if isinstance(chart, dict) else {}
-    axes = {item.get("title"): item for item in _rows(chart.get("dimensions"))}
+            value = _number(item.get("item_value"))
+            if name in per_ten and per_ten[name] != value:
+                per_ten[name] = None
+            else:
+                per_ten[name] = value
     result = []
     for axis, label in AXES.items():
         dimension = axes.get(axis, {})
@@ -116,7 +122,8 @@ def _statistics(raw, hero):
         consistent = (personal is not None and personal >= 0 and chart_value is not None
                       and chart_value >= 0 and math.isclose(personal, chart_value, rel_tol=0, abs_tol=0.011))
         reference = median if consistent and median is not None and median >= 0 else None
-        delta = (personal / reference - 1) * 100 if reference is not None and reference > 0 else None
+        delta = relative_delta(personal, reference)
+        top = valid_top20(dimension.get("top20"), reference) if consistent else None
         status = ("comparable" if delta is not None else "zero_reference" if reference == 0
                   else "missing_per_ten_value" if personal is None else "unverified_reference")
         result.append({"hero": hero["name"], "hero_id": hero["hero_id"], "metric": "每10分钟" + axis,
@@ -124,7 +131,8 @@ def _statistics(raw, hero):
                        "personal": personal if personal is not None and personal >= 0 else None,
                        "reference": reference, "reference_kind": "小程序同英雄、同模式、生涯中位数" if reference is not None else None,
                        "reference_is_demo": False, "same_scope": consistent and reference is not None,
-                       "status": status, "relative_to_reference_pct": round(delta, 2) if delta is not None else None,
+                       "status": status, "relative_to_reference_pct": delta, "top20": top,
+                       "reaches_top20": chart_value >= top if top is not None else None,
                        "display_delta": f"{delta:+.0f}%" if delta is not None else None})
     for label in ("阵亡", "单独消灭", "最后一击"):
         personal = per_ten.get(label)
@@ -135,62 +143,6 @@ def _statistics(raw, hero):
                            "same_scope": False, "status": "no_benchmark", "relative_to_reference_pct": None,
                            "display_delta": None})
     return result
-
-
-def _persona(dimensions, total, input_issues):
-    d = dimensions
-    complete = all(_complete(d[key]) for key in ("tactics", "mobility", "flank", "roles"))
-    pool = d["concentration"]["title"]
-    base = {"status": "ready", "chips": [pool], "rule_version": "career-personality-v1"}
-    if not total:
-        return {**base, "status": "empty", "title": "生涯画像待积累", "summary": "当前没有可用于时长加权的正时长英雄记录。",
-                "quote": "下一场，也是新故事的开始。", "rule": "有效英雄时长为零", "chips": []}
-    if not complete or input_issues:
-        return {**base, "status": "incomplete_tags", "title": "生涯画像待补全", "summary": "部分英雄标签或记录尚不完整，先展示已知分布。",
-                "quote": "还有一块拼图，等着被补上。", "rule": "核心维度需完整覆盖且无重复记录"}
-    if total < MIN_PERSONA_HOURS:
-        return {**base, "status": "low_sample", "title": "生涯画像积累中", "summary": "当前时长较少，先保留英雄偏好线索。",
-                "quote": "多试几位英雄，看看自己喜欢哪种节奏。", "rule": f"正时长不足 {MIN_PERSONA_HOURS} 小时；这是产品展示阈值"}
-    role = d["roles"]["pct_of_total"]
-    tactics = d["tactics"]["value"]
-    long_gun = d["weapon"]["value"].get("长枪")
-    if role.get("支援", 0) >= 55:
-        if d["mobility"]["value"] >= 60:
-            title, summary, quote, chip = ("游走支援家", "你更常选择能快速转点、跟进与支援的英雄组合。", "队友走到哪里，支援就跟到哪里。", "机动支援")
-            rule = "支援时长占比 ≥55%，机动工具倾向 ≥60"
-        else:
-            title, summary, quote, chip = ("后排守护者", "支援是你的生涯主场，英雄池更偏向治疗、保护与后排支援工具。", "有人向前，就有人守住身后。", "支援主场")
-            rule = "支援时长占比 ≥55%，机动工具倾向 <60"
-    elif (role.get("重装", 0) + role.get("支援", 0) >= 80
-          and role.get("重装", 0) >= 25 and role.get("支援", 0) >= 25
-          and _complete(d["team_utility"]) and d["team_utility"]["value"] >= 70):
-        return {**base, "title": "战线支柱",
-                "summary": "重装与支援占据你的大部分生涯时长，英雄池偏爱站场、保护与控制工具。",
-                "quote": "前排我能顶，后排我也能守。",
-                "rule": "重装与支援时长合计 ≥80%，各自 ≥25%；协同工具标签完整覆盖且倾向 ≥70。这些为产品规则。",
-                "chips": ["重装×支援", "协同工具偏好", pool]}
-    elif tactics["放狗"] >= 55 and d["mobility"]["value"] >= 65:
-        if d["flank"]["value"] >= 60:
-            title, summary, quote, chip = ("侧翼节奏猎手", "你的英雄池偏爱快速接近、换位和侧面施压的工具。", "正面有人顶，我去找另一条路。", "机动切入")
-            rule = "放狗构成 ≥55%，机动倾向 ≥65，侧翼倾向 ≥60"
-        else:
-            title, summary, quote, chip = ("机动开路者", "你的英雄组合偏爱机动进入战场，为下一轮交战寻找机会。", "找准入口，再把节奏带起来。", "机动开团")
-            rule = "放狗构成 ≥55%，机动倾向 ≥65，侧翼倾向 <60"
-    elif tactics["地推"] >= 50:
-        title, summary, quote, chip = ("阵线推进官", "你的英雄池更偏向近中距离接战、持续站场与正面推进。", "站住这一线，再向前一步。", "地推偏好")
-        rule = "地推标签加权构成 ≥50%"
-    elif (role.get("输出", 0) >= 55 and _complete(d["weapon"])
-          and long_gun is not None and long_gun >= 55):
-        title, summary, quote, chip = ("远点架枪手", "你在输出英雄中偏爱中远程枪线、精准枪械与火力工具。", "找个好角度，等机会进入准星。", "长枪偏好")
-        rule = "输出时长占比 ≥55%，输出枪型完整覆盖，长枪占比 ≥55%"
-    elif tactics["消耗"] >= 45:
-        title, summary, quote, chip = ("空间压制者", "你的英雄池更偏爱距离、火力覆盖与持续施压的工具。", "先把空间拿下来，机会自然会出现。", "消耗偏好")
-        rule = "消耗标签加权构成 ≥45%"
-    else:
-        title, summary, quote, chip = ("多面适配者", "你的英雄池横跨多种交战方式，没有一种工具倾向绝对主导。", "换一种英雄，也换一种解法。", "多面英雄池")
-        rule = "完整样本未触发支援、放狗、地推、长枪或消耗主导规则"
-    return {**base, "title": title, "summary": summary, "quote": quote, "rule": rule,
-            "chips": [chip, pool]}
 
 
 def _overlay(statistics, heroes, total):
@@ -220,7 +172,7 @@ def _overlay(statistics, heroes, total):
             "reference_note": "参考为小程序返回的中位数；样本覆盖范围与段位构成未披露。"}
 
 
-def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None):
+def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=None):
     """Build a credential-free report. The caller supplies one mode's total records."""
     if mode not in MODE_NAMES:
         raise ValueError("Unsupported career-personality mode")
@@ -289,7 +241,8 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None):
                                    "top_one_hero": heroes[0]["name"] if heroes else None,
                                    "top_three_hours": top_three_hours, "top_three_pct": top_three,
                                    "heroes": [hero["name"] for hero in heroes[:3]]}
-    statistics = [row for hero in heroes for row in _statistics(raw_by_name[hero["name"]], hero)]
+    dimensions["concentration"].update(pool_depth(heroes, total))
+    dimensions["mechanics"] = tool_coverage(heroes, total)
     if any(not hero["tagged"] for hero in heroes):
         report_notes.append("存在未标注英雄；它们保留在总时长中，各维度单独展示标签覆盖率。")
     if input_issues:
@@ -299,16 +252,31 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None):
         "当前英雄标签用于解释生涯累计偏好，不能还原历史版本中的英雄机制与阵容。",
         "打法构成是英雄标签按时长加权；机动、侧翼、自主和协同工具分不代表实际打法或玩家排名。",
         "当前标签按常规英雄机制维护；角斗领域的强化组合可能改变实际打法。" if mode.startswith("stadium") else "长短枪仅在输出英雄内计算，飞行物、光束与近战等归其他。",
-        "统计只比较同英雄同模式累计口径的每10分钟数值；无基准、零基准或口径不能核对时不生成相对差异。",
+        "小程序中位数和前20%线与同英雄、同模式的每10分钟个人值核对。存活和协防只显示雷达原值。",
+        "个人同职责均值按其他同职责英雄的时长加权，每项至少需5小时。英雄技能的实际施放频率无法由时长推断。",
         "描述游戏偏好，不推断现实性格；团队与独狼需要对局层面的配合证据。"])
     identity = ({key: player[key] for key in ("display_name", "bnet_id") if key in player}
                 if isinstance(player, dict) else {"display_name": str(player)})
+    complete = not input_issues and all(
+        _complete(dimensions[key]) for key in ("tactics", "mobility", "flank", "roles")
+    )
+    persona = build_persona(heroes, total, pool, complete=complete)
+    relevant_tags = {a["key"]: a["matched_tags"] for a in persona["evidence"]}
+    statistics = []
+    for hero in heroes:
+        raw = raw_by_name[hero["name"]]
+        radar = indexed_radar(raw)
+        hero["record"] = basic_record(raw)
+        hero["specialties"] = collect_specialties(raw, hero, relevant_tags)
+        hero["radar_axes"] = radar_axes(radar)
+        statistics.extend(_statistics(raw, hero, radar))
+    combat = analyze_combat(heroes, statistics, persona, total, focus=focus)
     return {"ok": True, "schema_version": 1, "is_demo": False, "data_source": "mini_program",
             "scope": "total", "mode": mode, "mode_label": MODE_NAMES[mode],
             "player": identity, "display_name": identity.get("display_name") or "玩家",
             "tag_version": catalog.get("version", "unknown"), "catalog_hero_count": len(tag_map),
             "time_unit": "取整小时", "total_hours": total, "hero_count": len(heroes),
-            "heroes": heroes, "persona": _persona(dimensions, total, input_issues),
+            "heroes": heroes, "persona": persona, "combat": combat,
             "dimensions": dimensions, "statistics": statistics,
             "data_overlay": _overlay(statistics, heroes, total),
             "team_vs_solo": {"value": None, "status": "证据不足",

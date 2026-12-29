@@ -1340,9 +1340,9 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 每名玩家的 `recent_stats.quick` / `recent_stats.competitive` 分别统计快速和竞技最近最多 24 场，按 `beginTs` 倒序、`matchId` 去重，当前赛季不足时尝试上一赛季。两个模式并行补充分页，各限时 10 秒，不请求对局详情。字段包括 `sample_size`（实际场数）、`known_results`、`win_rate`（百分比）、`streak`（连胜正数、连败负数、平局为零）、`incomplete`。胜率为胜场 / 已知结果场数（包含平局）；未知结果不算胜负且中断连胜推断，最新结果未知时 `streak=null`。无战绩显示 `—`，部分读取失败保留已获取样本并在场数后标 `*`。连胜连败最多统计到这 24 场。胜率颜色分界为 45%、55%、70%；连胜或连败达到 5 场加深提示色。
 
 离线验证：`python validation/test_team_overview.py`。测试包含 Base64 校验、分队、英雄排序、上一赛季补齐与失败降级、边框段位顺序、战绩分页/去重/胜率/连胜连败、部分失败、并发限制、HTTP JSON/PNG/400 响应和示例图片渲染，不代表真实账号数据已验证。
-## 生涯人格测试（未完成，暂时隐藏）
+## 守望人格卡（生涯人格测试，暂时隐藏）
 
-**状态：未完成。** 查询页和自动路由入口已暂时隐藏。以下接口仅保留用于内部开发验证，暂不作为对外正式功能推荐；现有代码、标签和样例保留。
+查询页和自动路由入口仍隐藏，以下接口用于内部开发验证。
 
 `POST /api/v2/career-personality` 返回可解释 JSON；追加 `/image` 返回 PNG。
 
@@ -1350,9 +1350,9 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 {"player":"Player#12345","mode":"quick","xcxtoken":"<XCXTOKEN>"}
 ```
 
-`player` 支持九位数字 ID 或完整战网名称；`mode` 为 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。只读全生涯累计，不支持指定赛季、开放或 6v6。当前完整标签覆盖 54 位英雄。
+`player` 支持九位数字 ID 或完整战网名称，`mode` 为 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。只读全生涯累计，不支持指定赛季、开放或 6v6。F1 构建 155905 覆盖 55 位英雄。
 
-结果包含 `persona` 称号及规则、全量 `heroes`、`dimensions` 偏好与覆盖率、`statistics` 同英雄中位数对照、`data_overlay` 辅助标签、`notes` 数据限制。维度分数不是实力排名；实际团队／独狼行为在证据不足时不判断。标签版本与查询时间均随结果返回。票据仅通过请求体传入。
+主称号按职责、子职责、F1 武器与技能标签匹配。可在 `persona.evidence` 查看分项时长、得分和命中的技能，在 `persona.f1` 查看构建号与标签覆盖率。`persona.bonus` 是可选彩蛋，`persona.alternate` 是排除最常用英雄后的重算结果。原有 `heroes`、`dimensions`、`statistics`、`data_overlay` 和 `notes` 仍保留。匹配分只描述英雄偏好。票据仅通过请求体传入。
 
 完整口径与维护说明见 [生涯人格模块](src/modules/career_personality/README.md)。
 

@@ -439,6 +439,8 @@ class OverstatsCoreService:
                        or payload.get("bnet_id") or payload.get("bnetId") or payload.get("battle_tag")
                        or payload.get("bnet_name") or payload.get("target") or ""),
             mode=str(payload.get("mode") or "quick"),
+            hero=str(payload.get("hero") or ""),
+            view=str(payload.get("view") or "full"),
             xcxtoken=str(payload.get("xcxtoken") or payload.get("xcxToken") or ""),
         )
 

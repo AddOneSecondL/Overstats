@@ -21333,6 +21333,84 @@
         "id": "0x0CC8000000002962",
         "name": "死神万相<br />获得其他三个输出副职责的被动效果（侦察、专业和神准）"
       }
+    ],
+    "0x02E0000000000542": [
+      {
+        "heroId": "0x02E0000000000542",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/a49a4aa586ec9a0f10b16d299e541fdfeb6da4ee2c1bf75a4f2bab1f4170ee45.png",
+        "id": "0x0CC80000000029E3",
+        "name": "野兽之心<br />等离子剑命中会为强力屏障治疗40点生命值"
+      },
+      {
+        "heroId": "0x02E0000000000542",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/b87f463706a6816a371f8c8b0cb62cd77f33860e85baa19998dd2aad97f89662.png",
+        "id": "0x0CC80000000029E4",
+        "name": "强突刺击<br />突进刺击获得125%生命汲取"
+      },
+      {
+        "heroId": "0x02E0000000000542",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/46d8466d7de4b04dea213c55cae621e407206055eb3b9247796b3f8cd7ba2b4e.png",
+        "id": "0x0CC80000000029E5",
+        "name": "聚焦聚变<br />聚变连发枪发射没有散布的强效射击，但射速降低"
+      },
+      {
+        "heroId": "0x02E0000000000542",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/8d2f97ae5a2dc9b137d45bcf277030fc32754a67155c55d3d7f0525d6ea9ac6e.png",
+        "id": "0x0CC80000000029E6",
+        "name": "MEKA机动<br />按住强力屏障时，助推器燃料消耗降低30%"
+      }
+    ],
+    "0x02E0000000000570": [
+      {
+        "heroId": "0x02E0000000000570",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d4231c031993e68b5cd6359ca35be5f1bac7571f0619ada25cd30f48e9091e5a.png",
+        "id": "0x0CC8000000002A19",
+        "name": "活力传输<br />造成伤害会缩短灌注的冷却时间"
+      },
+      {
+        "heroId": "0x02E0000000000570",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/32ffd184fd6bf247ca7539d2d3175659acb8bec2be892a2008c2e281c5f5468f.png",
+        "id": "0x0CC8000000002AAD",
+        "name": "猩红汲取<br />用灌注永生权杖造成伤害会获得50%治疗"
+      },
+      {
+        "heroId": "0x02E0000000000570",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/65d3986853fa5e6fb01fae33f5b50e75956080770eb077149a3fc6438f78f10c.png",
+        "id": "0x0CC8000000002AF1",
+        "name": "救赎恩赐<br />施加焕生无人机时治疗40点生命值"
+      },
+      {
+        "heroId": "0x02E0000000000570",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/1f60c2577f3709fe41fbf494432e7539b4a942374b301b06a97ed7c0bb11017f.png",
+        "id": "0x0CC8000000002AF2",
+        "name": "生命代价<br />牺牲25点最大生命值。永生权杖的治疗量提高20%"
+      }
+    ],
+    "0x02E000000000057F": [
+      {
+        "heroId": "0x02E000000000057F",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/65d68f9958be81bbcf7f9693d1ab1a6c569e1ff7661d62a16b171181fc099d47.png",
+        "id": "0x0CC8000000002C97",
+        "name": "抵御风雪<br />挡雨伞持续时间延长1秒"
+      },
+      {
+        "heroId": "0x02E000000000057F",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/ef0eeb9617c5520dfbf173992812b42da4868cd1e1dbcb94af593a1f22e248ba.png",
+        "id": "0x0CC8000000002C98",
+        "name": "静电充能<br />将100点生命值转化为护盾。大摆拳击中时，在2秒内恢复75点护盾"
+      },
+      {
+        "heroId": "0x02E000000000057F",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/d1e05d0d57d37796bdef25fce7329b3872e6bbe3bd9c2ca932b6d7674f808603.png",
+        "id": "0x0CC8000000002D3A",
+        "name": "一拳KO<br />造成消灭会重置大摆拳的冷却时间"
+      },
+      {
+        "heroId": "0x02E000000000057F",
+        "icon": "https://d15f34w2p8l1cc.cloudfront.net/overwatch/0101d3286c4d332e41a105e296d8054fc767b82989029eef4da3b5519e80777f.png",
+        "id": "0x0CC8000000002D3B",
+        "name": "隐秘监听<br />急救包恢复的生命值提高30点，并使拾取急救包的敌人显示位置"
+      }
     ]
   },
   "seasonList": {

@@ -1218,6 +1218,7 @@ function moduleDefaults(id) {
   const matchList = byId("matchList");
   const matchDetail = byId("matchDetail");
   const matchTabs = byId("matchTabs");
+  const matchTools = byId("matchTools");
   const matchContent = byId("matchContent");
   let returnTo = null;
 
@@ -1239,6 +1240,7 @@ function moduleDefaults(id) {
     matchDetail.classList.add("hidden");
     matchList.classList.remove("hidden");
     matchList.replaceChildren();
+    matchTools.replaceChildren();
     matchContent.replaceChildren();
     matchTabs.onclick = null;
   }
@@ -1940,6 +1942,7 @@ function moduleDefaults(id) {
     matchDetail.classList.add("hidden");
     matchList.classList.remove("hidden");
     matchPanel.classList.toggle("hidden", !isMatch());
+    matchTools.replaceChildren();
     matchContent.replaceChildren();
     view.classList.remove("in-match");
     displayModule(isMatch() ? "matchNav" : isSummary() ? "todayNav" : "profileNav");
@@ -2135,15 +2138,16 @@ function moduleDefaults(id) {
       };
       function show(tab) {
         dismiss();
+        matchTools.replaceChildren();
         for (const el of matchTabs.children) el.setAttribute("aria-pressed", String(el.dataset.tab === tab));
         if (tab === "review") {
           matchContent.replaceChildren(data.fight ? node("p", "", "角斗领域暂不支持 AI 锐评") : review);
         } else if (!data[tab]) {
           matchContent.replaceChildren(node("p", "", "本场未返回个人英雄数据"));
         } else {
-          const tools = node("div", "report-tools");
           const canvas = node("div", "report-scroll");
           const sheet = node("div", "report-sheet");
+          sheet.dataset.tab = tab;
           const image = new Image();
           image.alt = tab === "board" ? "双方单场战绩" : "个人英雄数据";
           image.onload = () => {
@@ -2170,7 +2174,7 @@ function moduleDefaults(id) {
           outline.type = "button";
           outline.setAttribute("aria-pressed", "false");
           outline.onclick = () => outline.setAttribute("aria-pressed", String(sheet.classList.toggle("outline-regions")));
-          tools.append(outline, zoom);
+          matchTools.append(outline, zoom);
           if (views[tab]) {
             const label = tab === "board" ? "数据对比" : "指标列表";
             const toggle = node("button", "ghost-button", label);
@@ -2183,9 +2187,9 @@ function moduleDefaults(id) {
               if (compare) matchContent.append(views[tab]);
               else views[tab].remove();
             };
-            tools.prepend(toggle);
+            matchTools.prepend(toggle);
           }
-          matchContent.replaceChildren(tools, canvas);
+          matchContent.replaceChildren(canvas);
         }
       }
       matchTabs.onclick = event => {
@@ -2431,6 +2435,8 @@ function moduleDefaults(id) {
   function addRegion(sheet, image, region, identity) {
     if (region.heroPanel) return addHeroPanel(sheet, image, region);
     const button = node("button", "sheet-region");
+    if (region.playerName) button.classList.add("player-region");
+    if (region.perk && sheet.dataset.tab === "board") button.classList.add("board-perk");
     placeRegion(button, image, region.box);
     bindRegion(button, region, identity);
     sheet.append(button);

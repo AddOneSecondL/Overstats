@@ -123,7 +123,7 @@ class CareerCompareModule:
                 notes.append("详细统计暂不可用，仅显示已返回的生涯统计。")
         return {"player": identity, "heroes_raw": heroes, "notes": notes}
 
-    async def _complete_hero(self, client, side, hero, token, mode):
+    async def complete_hero(self, client, side, hero, token, mode):
         """Fill missing fields from explicitly scoped lifetime hero endpoints."""
         account_id = side["player"]["bnet_id"]
         encoded = encode_account_id(account_id)
@@ -132,7 +132,8 @@ class CareerCompareModule:
         endpoints = []
         if not hero.get("summary") or not hero.get("hero_specific_summary"):
             endpoints.append(("summary", ("summary", "hero_specific_summary")))
-        if not rows((hero.get("hexagon_chart") or {}).get("dimensions")):
+        chart = hero.get("hexagon_chart")
+        if not isinstance(chart, dict) or not rows(chart.get("dimensions")):
             endpoints.append(("hexagon", ("hexagon_chart",)))
         for endpoint, fields in endpoints:
             try:
@@ -140,11 +141,15 @@ class CareerCompareModule:
                     client, f"/season/total/hero/{endpoint}", params, token)
                 if "basic_info" in detail:
                     _identity(detail, encoded, side["player"]["display_name"], account_id)
-                basic = detail.get("hero_basic_info") or {}
+                basic = detail.get("hero_basic_info")
+                basic = basic if isinstance(basic, dict) else {}
                 returned_id = basic.get("hero_id", detail.get("hero_id"))
                 if returned_id is not None and str(returned_id) != str(hero["hero_id"]):
                     raise ModuleError(error="mini_program_target_mismatch",
                                       message="小程序返回的英雄与查询目标不一致。", status_code=502)
+                if detail.get("season_id") not in (None, "total"):
+                    side["notes"].append("英雄详情返回了单赛季数据，已从生涯统计中排除。")
+                    continue
                 if not detail.get("found_no_data"):
                     for key in fields:
                         if detail.get(key) and (not hero.get(key) or key == "hexagon_chart"):
@@ -197,7 +202,7 @@ class CareerCompareModule:
         async with httpx.AsyncClient(timeout=20, follow_redirects=False, trust_env=False,
                                      transport=self.transport, headers={"Accept-Encoding": "gzip, deflate"}) as client:
             results = await asyncio.gather(*(
-                self._complete_hero(client, side, mapping[key], token, mode)
+                self.complete_hero(client, side, mapping[key], token, mode)
                 for side, mapping in zip(sides[:1] if benchmark else sides, maps)
                 for key in selected if key in mapping), return_exceptions=True)
             for result in results:

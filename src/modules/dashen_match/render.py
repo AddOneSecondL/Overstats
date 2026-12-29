@@ -3,13 +3,14 @@ from __future__ import annotations
 from ..stat_icons import draw_stat_icon
 import html
 import logging
-from ..map_modes import draw_map_mode_icon
+from ..map_modes import draw_map_mode_icon, gameplay_mode
 
 from ..subroles import draw_subrole_badge, get_subrole
 
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import json
 from pathlib import Path
@@ -64,16 +65,31 @@ except ModuleNotFoundError:
 RESOURCE_DIR = resolve_resource_dir()
 ASSET_MANIFEST_PATH = RESOURCE_DIR / "query_tool_assets" / "assets_manifest.json"
 _ASSET_MANIFEST_CACHE: Dict[str, Any] | None = None
-# score_board.png geometry: ally band from y=44, VS band at 463-579, bands 1061px wide.
+# Scoreboard rectangles use exclusive right and bottom edges, like Image.paste.
+SCOREBOARD_WIDTH = 1822
 SCOREBOARD_TEAM_TOP = 44
-SCOREBOARD_VS_TOP = 463
-SCOREBOARD_VS_H = 116
+SCOREBOARD_TEAM_H = 415
+SCOREBOARD_VS_H = 118
+SCOREBOARD_MIN_HEIGHT = SCOREBOARD_TEAM_TOP + 2 * SCOREBOARD_TEAM_H + SCOREBOARD_VS_H
 SCOREBOARD_LEFT_W = 1061
-SCOREBOARD_TEAM_ROW_Y = 85
-SCOREBOARD_ENEMY_ROW_Y = 620
-SCOREBOARD_PAGE_ROW_Y = 470
-SCOREBOARD_ROW_PITCH_5 = 83
-SCOREBOARD_ROW_PITCH_6 = 415 / 6
+SCOREBOARD_PANEL_X = SCOREBOARD_LEFT_W + 64
+SCOREBOARD_PANEL_PAD = 40
+SCOREBOARD_MAP_H = 440
+SCOREBOARD_ROLE_W = 38
+SCOREBOARD_PORTRAIT_W = 80
+SCOREBOARD_BADGE_X = SCOREBOARD_ROLE_W + SCOREBOARD_PORTRAIT_W + 13
+SCOREBOARD_NAME_X = SCOREBOARD_BADGE_X + 16
+SCOREBOARD_PERKS_X = 320
+SCOREBOARD_STATS_X = SCOREBOARD_LEFT_W - 3 * 128 - 3 * 70
+SCOREBOARD_DAMAGE_X = SCOREBOARD_STATS_X + 3 * 70
+SCOREBOARD_COLUMNS = (
+    ("kill", "E", SCOREBOARD_STATS_X + 35),
+    ("assist", "A", SCOREBOARD_STATS_X + 105),
+    ("death", "D", SCOREBOARD_STATS_X + 175),
+    ("heroDamage", "DMG", SCOREBOARD_DAMAGE_X + 64),
+    ("cure", "H", SCOREBOARD_DAMAGE_X + 192),
+    ("resistDamage", "MIT", SCOREBOARD_DAMAGE_X + 320),
+)
 ENDORSE_TAG_FILL = (135, 206, 235, 255)
 ENDORSE_TAG_TEXT = (16, 36, 52, 255)
 ENDORSE_TAGS_INLINE = 2
@@ -356,24 +372,16 @@ def _render_scoreboard_match_detail(
     query_customer_token: str = "",
     regions: list | None = None,
 ) -> RenderedImage:
-    from PIL import Image, ImageDraw
-
-    template_path = RESOURCE_DIR / "score_board.png"
-    if template_path.exists():
-        img = Image.open(template_path).convert("RGBA")
-    else:
-        img = Image.new("RGBA", (1825, 994), (24, 26, 34, 255))
-        ImageDraw.Draw(img).rectangle((1125, 0, 1825, 994), fill=(32, 35, 45, 255))
+    from PIL import ImageDraw
 
     teammate_list = list(data.get("teammateList") or [])
     enemy_list = list(data.get("enemyList") or [])
-    # Rows keep the 5v5 pitch for small teams and the 6v6 pitch for larger ones;
-    # the team bands are rebuilt to that height instead of stretching rows to fill them.
-    pitch = SCOREBOARD_ROW_PITCH_5 if max(len(teammate_list), len(enemy_list)) <= 5 else SCOREBOARD_ROW_PITCH_6
-    team_h = round(pitch * max(1, len(teammate_list)))
-    enemy_h = round(pitch * max(1, len(enemy_list)))
-    enemy_top = SCOREBOARD_TEAM_TOP + team_h + SCOREBOARD_VS_H
-    img = _fit_scoreboard_sections(img, team_h, enemy_h)
+    teammates = _sort_players(teammate_list, config)
+    enemies = _sort_players(enemy_list, config)
+    pitch = SCOREBOARD_TEAM_H / (5 if max(len(teammates), len(enemies)) <= 5 else 6)
+    team_edges = _scoreboard_row_edges(SCOREBOARD_TEAM_TOP, len(teammates), pitch)
+    enemy_edges = _scoreboard_row_edges(team_edges[-1] + SCOREBOARD_VS_H, len(enemies), pitch)
+    img = _scoreboard_background(team_edges, enemy_edges)
 
     draw = ImageDraw.Draw(img, "RGBA")
     font_en_large = _font_en_oblique(80)
@@ -383,14 +391,17 @@ def _render_scoreboard_match_detail(
     map_guid = data.get("mapGuid") or source_match.get("mapGuid")
     map_info = _find_map(config, map_guid)
     map_name = map_info.get("name") or str(map_guid or "未知地图")
-    _paste_map_image(img, map_info, (1125, 0), (700, 440))
-    _shade_map_title(img, 1125, 110)
+    panel_w = img.width - SCOREBOARD_PANEL_X
+    content_x = SCOREBOARD_PANEL_X + SCOREBOARD_PANEL_PAD
+    _paste_map_image(img, map_info, (SCOREBOARD_PANEL_X, 0), (panel_w, SCOREBOARD_MAP_H))
+    _shade_map_title(img, SCOREBOARD_PANEL_X, 110)
 
     match_ret = data.get("matchRet", source_match.get("matchRet"))
     result_en = "VICTORY" if match_ret == 1 else "TIE" if match_ret == 0 else "DEFEAT"
     result_color = (100, 255, 120) if match_ret == 1 else (255, 255, 150) if match_ret == 0 else (255, 100, 100)
-    draw.text((1165, 465), result_en, font=font_en_large, fill=result_color)
-    draw_map_mode_icon(img, map_info, 1140, 24, 32)
+    draw.text((content_x, 465), result_en, font=font_en_large, fill=result_color)
+    map_mode = str(map_info.get("mode") or gameplay_mode(map_guid) or "未知模式")
+    draw_map_mode_icon(img, map_mode, 1140, 24, 32)
     draw.text((1180, 20), _fit_text(draw, map_name, font_cn, 580), font=font_cn, fill="white")
 
     team_score = data.get("teamScore", source_match.get("teamScore", "-"))
@@ -404,27 +415,25 @@ def _render_scoreboard_match_detail(
             date_text = _format_begin_ts(source_match.get("beginTs"))
     else:
         date_text = _format_begin_ts(source_match.get("beginTs"))
-    mode_label, _ = _mode_label({**source_match, **data})
-    font_mode_value = _font_chinese(25) if re.search(r"[一-鿿]", str(mode_label)) else font_meta
+    font_mode_value = _font_chinese(25) if re.search(r"[一-鿿]", map_mode) else font_meta
     font_num_display = _font_num_display(25)
 
-    _draw_labeled_value(draw, 1165, 570, "· FINAL SCORE: ", f"{team_score} VS {opponent_score}", font_meta, font_num_display, fill="white")
-    _draw_labeled_value(draw, 1165, 610, "· DATE: ", date_text, font_meta, font_num_display, fill="white")
-    _draw_labeled_value(draw, 1165, 650, "· GAME MODE: ", str(mode_label), font_meta, font_mode_value, fill="white")
-    _draw_labeled_value(draw, 1165, 690, "· GAME LENGTH: ", _format_duration(game_time_sec), font_meta, font_num_display, fill="white")
+    _draw_labeled_value(draw, content_x, 570, "· FINAL SCORE: ", f"{team_score} VS {opponent_score}", font_meta, font_num_display, fill="white")
+    _draw_labeled_value(draw, content_x, 610, "· DATE: ", date_text, font_meta, font_num_display, fill="white")
+    _draw_labeled_value(draw, content_x, 650, "· GAME MODE: ", map_mode, font_meta, font_mode_value, fill="white")
+    _draw_labeled_value(draw, content_x, 690, "· GAME LENGTH: ", _format_duration(game_time_sec), font_meta, font_num_display, fill="white")
     _draw_ban_heroes(img, draw, data, config)
     if regions is not None:
-        regions.append({"box": [1125, 0, 700, 440], "title": map_name, "mapId": str(map_guid or ""),
-                        "fields": {"玩法": map_info.get("mode") or "—", "模式": mode_label,
+        mode_label, _ = _mode_label({**source_match, **data})
+        regions.append({"box": [SCOREBOARD_PANEL_X, 0, panel_w, SCOREBOARD_MAP_H], "title": map_name, "mapId": str(map_guid or ""),
+                        "fields": {"玩法": map_mode, "模式": mode_label,
                                    "比分": f"{team_score} : {opponent_score}", "时长": _format_duration(game_time_sec)}})
         totals = {}
         for key, label in (("heroDamage", "伤害"), ("cure", "治疗"), ("resistDamage", "抵挡")):
             values = [sum(_safe_int(p.get(key)) for p in team) for team in (teammate_list, enemy_list)]
             totals[label] = f"{values[0]:,} / {values[1]:,}"
-        regions.append({"box": [1125, 440, 700, 290], "title": "我方 / 对方", "fields": totals})
+        regions.append({"box": [SCOREBOARD_PANEL_X, SCOREBOARD_MAP_H, panel_w, 290], "title": "我方 / 对方", "fields": totals})
 
-    teammates = _sort_players(teammate_list, config)
-    enemies = _sort_players(enemy_list, config)
     lobby_names = {
         str(player.get("bnetId")): _split_battletag(player)[0]
         for player in teammate_list + enemy_list
@@ -433,22 +442,19 @@ def _render_scoreboard_match_detail(
     teammate_parties = _process_friend_list(teammate_list)
     enemy_parties = _process_friend_list(enemy_list)
     if regions is not None:
-        for team, top, height, side in ((teammates, SCOREBOARD_TEAM_TOP, team_h, "我方"),
-                                         (enemies, enemy_top, enemy_h, "对方")):
-            for index, player in enumerate(team):
-                step = height / len(team)
-                _player_region(regions, [0, top + index * step, SCOREBOARD_LEFT_W, step],
+        for team, edges, side in ((teammates, team_edges, "我方"), (enemies, enemy_edges, "对方")):
+            for player, top, bottom in zip(team, edges, edges[1:]):
+                _player_region(regions, [0, top, SCOREBOARD_LEFT_W, bottom - top],
                                player, config, side, game_time_sec, teammates + enemies)
-    _prepare_scoreboard_section_lines(img, draw, len(teammates), SCOREBOARD_TEAM_TOP, team_h)
-    _prepare_scoreboard_section_lines(img, draw, len(enemies), enemy_top, enemy_h)
+    perk_lookup = _perk_lookup(config)
     _draw_scoreboard_players(
         draw,
         img,
         teammates,
         config,
-        SCOREBOARD_TEAM_TOP,
-        team_h,
+        team_edges,
         False,
+        perk_lookup=perk_lookup,
         party_list=teammate_parties,
         lobby_names=lobby_names,
         regions=regions,
@@ -461,9 +467,9 @@ def _render_scoreboard_match_detail(
         img,
         enemies,
         config,
-        enemy_top,
-        enemy_h,
+        enemy_edges,
         True,
+        perk_lookup=perk_lookup,
         party_list=enemy_parties,
         lobby_names=lobby_names,
         regions=regions,
@@ -478,34 +484,47 @@ def _render_scoreboard_match_detail(
     return RenderedImage(content=output.getvalue())
 
 
-def _fit_scoreboard_sections(template: Any, team_h: int, enemy_h: int) -> Any:
-    """Rebuild the left column so the team bands are exactly as tall as their rows.
+def _scoreboard_row_edges(top: int, count: int, pitch: float) -> list[int]:
+    """Round each boundary once for the background, player artwork and web hit areas."""
+    return [top + round(i * pitch) for i in range(max(1, count) + 1)]
 
-    Each band is stretched from one clean row of the template, the VS band is moved to sit
-    right under the ally rows, and spare space at the bottom takes the page background.
-    """
-    from PIL import Image
 
+def _scoreboard_background(team_edges: Sequence[int], enemy_edges: Sequence[int]) -> Any:
+    """Draw clean bands at their final sizes, without stretching slices of a screenshot."""
+    from PIL import Image, ImageDraw
+
+    height = max(SCOREBOARD_MIN_HEIGHT, enemy_edges[-1])
+    img = Image.new("RGBA", (SCOREBOARD_WIDTH, height), "#1d253a")
     left_w = SCOREBOARD_LEFT_W
-    used_h = SCOREBOARD_TEAM_TOP + team_h + SCOREBOARD_VS_H + enemy_h + 2
-    height = max(template.height, used_h)
-    img = Image.new("RGBA", (template.width, height), template.getpixel((template.width - 1, template.height - 1)))
-    img.paste(template, (0, 0))
-    if height > template.height:
-        # Larger lobbies grow the canvas; the right panel continues its bottom row.
-        tail = template.crop((left_w, template.height - 1, template.width, template.height))
-        img.paste(tail.resize((template.width - left_w, height - template.height)), (left_w, template.height))
+    img.paste("#171f2e", (0, 0, SCOREBOARD_PANEL_X, height))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((0, 0, left_w - 1, SCOREBOARD_TEAM_TOP - 1), radius=7, fill="#d7dce2")
+    img.paste("#d7dce2", (0, SCOREBOARD_TEAM_TOP // 2, left_w, SCOREBOARD_TEAM_TOP))
+    header_font = _font_num_display(21)
+    for _, label, x in SCOREBOARD_COLUMNS:
+        color = "#111625" if x < SCOREBOARD_DAMAGE_X else "#4c5360"
+        draw.text((x, SCOREBOARD_TEAM_TOP // 2 - 1), label, font=header_font, fill=color, anchor="mm")
 
-    def stretch(source_y: int, top: int, band_h: int) -> None:
-        if band_h > 0:
-            row = template.crop((0, source_y, left_w, source_y + 1))
-            img.paste(row.resize((left_w, band_h)), (0, top))
+    for edges, rail, base, stats in (
+        (team_edges, "#09c6cb", "#087f83", "#066b70"),
+        (enemy_edges, "#ded126", "#807d20", "#696718"),
+    ):
+        top, bottom = edges[0], edges[-1]
+        img.paste(base, (0, top, left_w, bottom))
+        img.paste(rail, (0, top, SCOREBOARD_ROLE_W, bottom))
+        img.paste(stats, (SCOREBOARD_STATS_X, top, SCOREBOARD_DAMAGE_X, bottom))
+        for y in edges[1:-1]:
+            img.paste("#171f2e", (0, y - 1, left_w, y + 1))
 
-    stretch(SCOREBOARD_PAGE_ROW_Y, SCOREBOARD_TEAM_TOP, height - SCOREBOARD_TEAM_TOP)
-    stretch(SCOREBOARD_TEAM_ROW_Y, SCOREBOARD_TEAM_TOP, team_h)
-    vs_band = template.crop((0, SCOREBOARD_VS_TOP, left_w, SCOREBOARD_VS_TOP + SCOREBOARD_VS_H))
-    img.paste(vs_band, (0, SCOREBOARD_TEAM_TOP + team_h))
-    stretch(SCOREBOARD_ENEMY_ROW_Y, SCOREBOARD_TEAM_TOP + team_h + SCOREBOARD_VS_H, enemy_h)
+    cx = left_w // 2
+    cy = (team_edges[-1] + enemy_edges[0]) // 2
+    for x1, x2 in ((150, cx - 56), (left_w - cx + 56, left_w - 150)):
+        img.paste("#606b7c", (x1, cy - 1, x2, cy + 1))
+    # Center the visible ink, including the oblique font's right overhang.
+    font = _font_en_oblique(94)
+    left, top, right, bottom = font.getmask("VS").getbbox() or font.getbbox("VS")
+    dx, dy = font.getbbox("VS")[:2]
+    draw.text((cx - dx - (left + right) // 2, cy - dy - (top + bottom) // 2), "VS", font=font, fill="#d7dce2")
     return img
 
 
@@ -1092,15 +1111,35 @@ def _draw_detail_player_row(
     _draw_rank_badge(draw, img, player.get("rankInfo"), 930, y + 10, 120, 34, mode="normal")
 
 
+def _draw_scoreboard_portrait(
+    img: Any, hero: Dict[str, Any], player: Dict[str, Any], top: int, bottom: int
+) -> None:
+    """Fill the portrait column up to the separators without stretching the face."""
+    from PIL import Image, ImageOps
+
+    size = (SCOREBOARD_PORTRAIT_W, bottom - top)
+    tile = Image.new("RGBA", size, (10, 24, 39, 54))
+    url = _hero_icon_url(hero, player)
+    path = _cached_path_for_url(url, ("heroes", "misc")) if url else None
+    if path:
+        try:
+            with Image.open(path) as source:
+                portrait = ImageOps.fit(source.convert("RGBA"), size, method=_resampling_lanczos())
+            tile.alpha_composite(portrait)
+        except OSError:
+            pass
+    img.alpha_composite(tile, (SCOREBOARD_ROLE_W, top))
+
+
 def _draw_scoreboard_players(
     draw: Any,
     img: Any,
     players: Sequence[Dict[str, Any]],
     config: Dict[str, Any],
-    start_y: int,
-    section_h: int,
+    edges: Sequence[int],
     is_enemy: bool,
     *,
+    perk_lookup: Dict[str, Dict[str, Any]],
     party_list: Sequence[Sequence[int] | int],
     query_full_id: str,
     query_bnet_id: str,
@@ -1110,7 +1149,9 @@ def _draw_scoreboard_players(
 ) -> None:
     if not players:
         return
-    row_h = section_h / len(players)
+    # Keep type and icon sizes consistent even when a row receives a rounding pixel.
+    row_h = (edges[-1] - edges[0]) / len(players)
+    name_x = SCOREBOARD_NAME_X
     tag_h = max(int(18 * row_h / 82), 12)
     tag_font_size = max(int(12 * row_h / 82), 9)
 
@@ -1119,9 +1160,10 @@ def _draw_scoreboard_players(
 
     compact_tag_h = max(int(16 * row_h / 82), 11)
 
-    def draw_endorse_badge(x: float, center_y: float, h: int = tag_h) -> float:
+    def draw_endorse_badge(x: int, center_y: int, h: int = tag_h) -> int:
         """Magenta badge with the endorsement glyph that leads the endorser tags."""
-        box = (int(x), int(center_y - h / 2), int(x) + endorse_badge_w, int(center_y - h / 2) + h)
+        top = round(center_y - h / 2)
+        box = (int(x), top, int(x) + endorse_badge_w - 1, top + h - 1)
         draw.rounded_rectangle(box, radius=h // 2, fill=ENDORSE_ICON_FILL)
         if endorse_icon is not None:
             img.alpha_composite(endorse_icon, (box[0] + 5, box[1] + (h - endorse_icon.height) // 2))
@@ -1135,7 +1177,7 @@ def _draw_scoreboard_players(
             width = endorse_tag_width(name) + 4
             if not lines or (lines[-1] and x + width > right):
                 lines.append([])
-                x = first_x if len(lines) == 1 else 140
+                x = first_x if len(lines) == 1 else name_x
             lines[-1].append(name)
             x += width
         return lines
@@ -1144,17 +1186,23 @@ def _draw_scoreboard_players(
         font = _font_meta(tag_font_size + 2) if name.isascii() else _font_chinese(tag_font_size)
         return min(_text_width(draw, name, font), ENDORSE_TAG_MAX_TEXT_W) + 12
 
-    def draw_endorse_tags(names: Sequence[str], x: float, center_y: float, right: float, h: int = tag_h) -> float:
-        """Sky-blue rounded tags, left to right; returns where they end."""
+    def draw_endorse_tags(names: Sequence[str], x: int, center_y: int, right: int, h: int = tag_h) -> None:
+        """Keep even the last wrapped line clear of perks and stats."""
+        limit = ENDORSE_TAG_MAX_TEXT_W
+        if sum(endorse_tag_width(name) + 4 for name in names) > right - x + 4:
+            limit = (right - x + 4) // len(names) - 16
+            if limit < _text_width(draw, "...", _font_chinese(tag_font_size)):
+                names = [f"+{len(names)}"]
+                limit = ENDORSE_TAG_MAX_TEXT_W
         for name in names:
             font = _font_meta(tag_font_size + 2) if name.isascii() else _font_chinese(tag_font_size)
-            text = _fit_text(draw, name, font, ENDORSE_TAG_MAX_TEXT_W)
+            text = _fit_text(draw, name, font, limit)
             tag_w = _text_width(draw, text, font) + 12
-            box = (int(x), int(center_y - h / 2), int(x + tag_w), int(center_y - h / 2) + h)
+            top = round(center_y - h / 2)
+            box = (int(x), top, int(x + tag_w) - 1, top + h - 1)
             draw.rounded_rectangle(box, radius=h // 2, fill=ENDORSE_TAG_FILL)
             draw.text((x + tag_w / 2, center_y), text, font=font, fill=ENDORSE_TAG_TEXT, anchor="mm")
             x += tag_w + 4
-        return x
 
     font_num = _font_num(max(int(23 * row_h / 82), 10))
     font_num_small = _font_num_small(max(int(15 * row_h / 82), 10))
@@ -1167,15 +1215,22 @@ def _draw_scoreboard_players(
         query_customer_token=query_customer_token,
     )
 
-    for index, player in enumerate(players):
-        y = start_y + index * row_h
+    for player, y, bottom in zip(players, edges, edges[1:]):
+        height = bottom - y
+        # Each interior divider occupies one pixel of both neighboring rows.
+        row_top = y if y == edges[0] else y + 1
+        row_bottom = bottom if bottom == edges[-1] else bottom - 1
+        hero_info = _resolve_player_hero(config, player)
+        _draw_scoreboard_portrait(img, hero_info, player, row_top, row_bottom)
+
         party_index = _party_index_for_player(player, party_list)
         accent = _party_color(party_index, is_enemy=is_enemy)
-        draw.rectangle((126, int(y + 3), 132, int(y + row_h - 3)), fill=accent)
+        badge_x = SCOREBOARD_BADGE_X
+        img.paste(accent, (badge_x - 2, y + 5, badge_x + 2, bottom - 5))
         if party_index >= 0:
-            # The 6px party bar is too thin for its number, so the number sits on a chip over it.
-            chip = max(14, int(19 * row_h / 82))
-            chip_box = (129 - chip // 2, int(y + 6), 129 - chip // 2 + chip, int(y + 6) + chip)
+            chip = 20 if row_h > 75 else 18
+            chip_left = badge_x - chip // 2
+            chip_box = (chip_left, y + 5, chip_left + chip - 1, y + 5 + chip - 1)
             draw.rounded_rectangle(chip_box, radius=max(3, chip // 4), fill=accent)
             draw.text(
                 ((chip_box[0] + chip_box[2]) / 2, (chip_box[1] + chip_box[3]) / 2),
@@ -1185,65 +1240,57 @@ def _draw_scoreboard_players(
                 anchor="mm",
             )
 
-        hero_info = _resolve_player_hero(config, player)
-        role_icon_size = max(int(32 * row_h / 82), 10)
-        _draw_player_role_icon(img, hero_info, player, 4, int(y + (row_h - role_icon_size) / 2) - 3, role_icon_size)
+        # Put the subrole on the badge strip, leaving the portrait unobstructed.
+        badge_size = 22 if row_h > 75 else 20
+        draw_subrole_badge(img, hero_info, badge_x - badge_size // 2, bottom - 5 - badge_size, badge_size)
 
-        icon_url = _hero_icon_url(hero_info, player)
-        # Keep a 3px margin so the portrait and its badge never touch the row separators.
-        hero_size = max(min(int(80 * row_h / 82), int(row_h) - 6), 20)
-        _paste_icon_from_url(img, icon_url, (38, int(y + (row_h - hero_size) / 2)), (hero_size, hero_size), ("heroes", "misc"))
-        badge_size = max(16, min(26, hero_size // 3))
-        draw_subrole_badge(img, hero_info, 38 + hero_size - badge_size, int(y + (row_h + hero_size) / 2) - badge_size, badge_size)
-
-        rank_h = max(int(21 * row_h / 82), 9)
-        rank_w = max(int(63 * row_h / 82), 28)
-        _draw_rank_badge(draw, img, player.get("rankInfo"), 0, int(y + row_h - rank_h - 3), rank_w, rank_h, mode="normal")
+        rank_h = round(row_h * 0.25)
+        has_rank = _draw_rank_badge(
+            draw, img, player.get("rankInfo"), 0, bottom - rank_h - 4, rank_h * 3, rank_h, mode="normal"
+        )
+        role_icon_size = 30 if row_h > 75 else 26
+        role_x = (SCOREBOARD_ROLE_W - role_icon_size) // 2
+        role_y = y + (height - role_icon_size - (rank_h if has_rank else 0)) // 2
+        _draw_player_role_icon(img, hero_info, player, role_x, role_y, role_icon_size, shadow=True)
 
         perks = _extract_player_perks(player)
         battletag, battlenum = _split_battletag(player)
         endorser_names = _endorser_names(player, lobby_names or {})
         # Tags stop short of the perk icons, or of the stat columns when there are none.
-        tags_right = 316 if perks else 460
+        tags_right = SCOREBOARD_PERKS_X - 4 if perks else SCOREBOARD_STATS_X - 7
         tag_text = f"#{battlenum}" if battlenum else ""
-        inline_x = 140 + (_text_width(draw, tag_text, font_num_small) + 8 if tag_text else 0)
+        inline_x = name_x + (_text_width(draw, tag_text, font_num_small) + 8 if tag_text else 0)
         inline = endorser_names[:ENDORSE_TAGS_INLINE]
         inline_fits = inline_x + endorse_badge_w + 4 + sum(endorse_tag_width(name) + 4 for name in inline) <= tags_right
         # Endorsers past the first two, or all of them when two don't fit beside the #tag,
         # wrap onto new lines below; the name and #tag move up to make room.
         if not inline_fits:
             inline = []
-        extra_lines = wrap_endorse_tags(endorser_names[len(inline):], 140 + (0 if inline else endorse_badge_w + 4), tags_right)
+        extra_lines = wrap_endorse_tags(endorser_names[len(inline):], name_x + (0 if inline else endorse_badge_w + 4), tags_right)
         name_frac, num_frac, line_fracs, name_size = ENDORSE_ROW_LAYOUTS[min(len(extra_lines), 2)]
-        _draw_perks(draw, img, config, perks, y, row_h, regions)
-        name_y = y + row_h * name_frac
-        num_y = y + row_h * num_frac
+        _draw_perks(draw, img, perk_lookup, perks, y, height, regions)
+        name_y = y + round(height * name_frac)
+        num_y = y + round(height * num_frac)
 
-        stat_y = y + row_h * 0.4
-        sub_y = y + row_h * 0.75
-        stats = [
-            ("kill", 500, player.get("killMax")),
-            ("assist", 570, False),
-            ("death", 640, False),
-            ("heroDamage", 750, player.get("heroDamageMax")),
-            ("cure", 870, player.get("cureMax")),
-            ("resistDamage", 1000, player.get("resistDamageMax")),
-        ]
-        for key, x, is_max in stats:
-            value = _safe_int(player.get(key))
-            fill = "gold" if is_max else ("white" if value else "lightgrey")
-            draw.text((x, stat_y), f"{value:,}" if key in {"heroDamage", "cure", "resistDamage"} else str(value), font=font_num, fill=fill, anchor="ms")
-
+        stat_y = y + round(height * 0.42)
+        sub_y = y + round(height * 0.76)
         final_hit = _safe_int(player.get("finalHit"))
-        target_time = _format_duration(player.get("targetCompetingTime"))
-        damage_taken = _safe_int(player.get("damageTaken"))
-        healing_taken = _safe_int(player.get("healingTaken"))
         fleta_pct = (final_hit / (team_final_hit * 0.5) * 100) if team_final_hit > 0 else 0
-        draw.text((500, sub_y), f"F:{final_hit}", font=font_num_small, fill="lightgrey", anchor="ms")
-        draw.text((570, sub_y), target_time, font=font_num_small, fill="lightgrey", anchor="ms")
-        draw.text((750, sub_y), f"DT:{damage_taken:,}", font=font_num_small, fill="lightgrey", anchor="ms")
-        draw.text((870, sub_y), f"HT:{healing_taken:,}", font=font_num_small, fill="lightgrey", anchor="ms")
-        draw.text((1000, sub_y), f"FLETA:{fleta_pct:.2f}%", font=font_num_small, fill="lightgrey", anchor="ms")
+        extra = {
+            "kill": f"F:{final_hit}",
+            "assist": _format_duration(player.get("targetCompetingTime")),
+            "heroDamage": f"DT:{_safe_int(player.get('damageTaken')):,}",
+            "cure": f"HT:{_safe_int(player.get('healingTaken')):,}",
+            "resistDamage": f"FLETA:{fleta_pct:.2f}%",
+        }
+        for key, _, x in SCOREBOARD_COLUMNS:
+            value = _safe_int(player.get(key))
+            is_max = key not in {"assist", "death"} and player.get(key + "Max")
+            fill = "gold" if is_max else ("white" if value else "lightgrey")
+            text = f"{value:,}" if key in {"heroDamage", "cure", "resistDamage"} else str(value)
+            draw.text((x, stat_y), text, font=font_num, fill=fill, anchor="ms")
+            if key in extra:
+                draw.text((x, sub_y), extra[key], font=font_num_small, fill="lightgrey", anchor="ms")
 
         is_me = _is_query_player(
             player,
@@ -1265,7 +1312,7 @@ def _draw_scoreboard_players(
             padding_y=2,
             max_width=94,
         )
-        name_width_limit = max(58, 175 - risk_width - (6 if risk_width else 0))
+        name_width_limit = max(58, SCOREBOARD_PERKS_X - name_x - 5 - risk_width - (6 if risk_width else 0))
         font_name = _fit_font(
             draw,
             battletag.upper() if name_is_ascii else battletag,
@@ -1281,7 +1328,7 @@ def _draw_scoreboard_players(
             name_width_limit,
         )
         draw.text(
-            (140, name_y),
+            (name_x, name_y),
             rendered_name,
             font=font_name,
             fill=name_color,
@@ -1291,7 +1338,7 @@ def _draw_scoreboard_players(
             rendered_name_width = _text_width(draw, rendered_name, font_name)
             draw_risk_status_badge(
                 draw,
-                140 + rendered_name_width + 6,
+                name_x + rendered_name_width + 6,
                 int(name_y - risk_height / 2),
                 risk_status,
                 font=risk_font,
@@ -1300,19 +1347,19 @@ def _draw_scoreboard_players(
                 padding_y=2,
                 max_width=94,
             )
-        draw.text((140, num_y), tag_text, font=font_num_small, fill=num_color, anchor="lm")
+        draw.text((name_x, num_y), tag_text, font=font_num_small, fill=num_color, anchor="lm")
         if inline:
             draw_endorse_tags(inline, draw_endorse_badge(inline_x, num_y), num_y, tags_right)
         if extra_lines:
             # Two wrapped lines need slimmer tags to share the bottom of the row.
             line_h = tag_h if len(extra_lines) < 2 else compact_tag_h
             if len(extra_lines) > len(line_fracs):
-                # Extreme counts: everything past the last line joins it rather than being dropped.
+                # Fold overflow into the last line, where tags share the available width.
                 extra_lines = extra_lines[: len(line_fracs) - 1] + [sum(extra_lines[len(line_fracs) - 1:], [])]
             for line_index, (names, frac) in enumerate(zip(extra_lines, line_fracs)):
-                line_y = y + row_h * frac
+                line_y = y + round(height * frac)
                 # The badge leads whichever line the tags start on.
-                tags_x = draw_endorse_badge(140, line_y, line_h) if not inline and line_index == 0 else 140
+                tags_x = draw_endorse_badge(name_x, line_y, line_h) if not inline and line_index == 0 else name_x
                 draw_endorse_tags(names, tags_x, line_y, tags_right, line_h)
 
         if _player_left_match(player):
@@ -1320,53 +1367,8 @@ def _draw_scoreboard_players(
             # Drawing an alpha fill onto RGBA replaces pixels, so composite the veil instead.
             from PIL import Image
 
-            veil_top, veil_bottom = int(y) + 2, int(y + row_h) - 2
-            if veil_bottom > veil_top:
-                img.alpha_composite(Image.new("RGBA", (SCOREBOARD_LEFT_W, veil_bottom - veil_top), (14, 18, 26, 150)), (0, veil_top))
-
-
-def _prepare_scoreboard_section_lines(
-    img: Any,
-    draw: Any,
-    player_count: int,
-    start_y: int,
-    section_h: int,
-) -> None:
-    section_right = min(1061, img.width - 1)
-    section_left = 0
-    _erase_scoreboard_template_lines(img, section_left, section_right, start_y, section_h)
-
-    if player_count <= 1:
-        return
-
-    line_color = (0, 0, 0, 86)
-    for index in range(1, player_count):
-        y = int(round(start_y + section_h * index / player_count))
-        draw.rectangle((section_left, y - 1, section_right, y + 1), fill=line_color)
-
-
-def _erase_scoreboard_template_lines(
-    img: Any,
-    x1: int,
-    x2: int,
-    start_y: int,
-    section_h: int,
-) -> None:
-    pixel = img.load()
-    width = img.width
-    height = img.height
-    x1 = max(0, min(x1, width - 1))
-    x2 = max(0, min(x2, width - 1))
-    end_y = start_y + section_h
-
-    fixed_row_count = 5
-    for index in range(1, fixed_row_count):
-        y = int(round(start_y + section_h * index / fixed_row_count))
-        for yy in range(max(start_y, y - 2), min(end_y, y + 3)):
-            source_y = yy - 5 if yy - start_y > section_h / 2 else yy + 5
-            source_y = max(start_y, min(end_y - 1, source_y))
-            for x in range(x1, x2 + 1):
-                pixel[x, yy] = pixel[x, source_y]
+            veil = Image.new("RGBA", (SCOREBOARD_LEFT_W, row_bottom - row_top), (14, 18, 26, 150))
+            img.alpha_composite(veil, (0, row_top))
 
 
 def _draw_fight_player_row(
@@ -1499,7 +1501,9 @@ def _load_role_icon_asset(role: Any, *, size: tuple[int, int]) -> Any:
         return None
 
 
-def _draw_player_role_icon(img: Any, hero_info: Dict[str, Any], player: Dict[str, Any], x: int, y: int, size: int) -> None:
+def _draw_player_role_icon(
+    img: Any, hero_info: Dict[str, Any], player: Dict[str, Any], x: int, y: int, size: int, *, shadow: bool = False
+) -> None:
     from PIL import Image, ImageDraw
 
     role = _role_type(player, hero_info)
@@ -1507,6 +1511,9 @@ def _draw_player_role_icon(img: Any, hero_info: Dict[str, Any], player: Dict[str
         return
     role_icon = _load_role_icon_asset(role, size=(size, size))
     if role_icon is not None:
+        if shadow:
+            mask = role_icon.getchannel("A").point(lambda a: a // 3)
+            img.paste("#0a1725", (x, y + 1, x + size, y + size + 1), mask)
         img.paste(role_icon, (int(x), int(y)), role_icon)
         return
     bg_fill, border_fill, text_fill, label = _role_style(role)
@@ -1532,23 +1539,23 @@ def _draw_rank_badge(
     height: int,
     *,
     mode: str,
-) -> None:
+) -> bool:
     if not isinstance(rank_info, dict) or not rank_info:
-        return
+        return False
 
     score = _safe_int(get_rank_score(rank_info))
     tier = str(get_rank_sub_tier(rank_info) or "").strip()
     if score <= 0 and not tier and not get_rank_name(rank_info):
-        return
+        return False
 
     badge_image = _build_rank_badge_image(rank_info, width=width, height=height, mode=mode)
     if badge_image is not None:
         img.paste(badge_image, (x, y), badge_image)
-        return
+        return True
 
     rank_label = _rank_label(rank_info, mode=mode)
     if not rank_label:
-        return
+        return False
 
     fill, outline = _rank_colors(score, mode)
     try:
@@ -1566,6 +1573,7 @@ def _draw_rank_badge(
         score_text = str(score)
         sw, sh = _text_size(draw, score_text, small_font)
         draw.text((x + width - sw - 5, y + height - sh - 1), score_text, font=small_font, fill=(40, 26, 12, 220))
+    return True
 
 
 def _build_rank_badge_image(rank_info: Dict[str, Any], *, width: int, height: int, mode: str) -> Any:
@@ -1657,11 +1665,10 @@ def _paste_map_image(img: Any, map_info: Dict[str, Any], pos: tuple[int, int], s
     if not path:
         return
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
-        icon = Image.open(path).convert("RGBA")
-        bg = _crop_center_to_size(icon, size)
-        img.paste(bg, pos)
+        with Image.open(path) as icon:
+            img.paste(ImageOps.fit(icon.convert("RGBA"), size, method=_resampling_lanczos()), pos)
     except Exception:
         return
 
@@ -1818,26 +1825,27 @@ def _paste_perk_icon(img: Any, url: Any, pos: tuple[int, int], icon_width: int) 
     path = _cached_path_for_url(str(url), ("perk", "hero_perks", "misc"))
     if not path:
         return False
+    from PIL import Image, ImageChops, ImageOps
+
     try:
-        from PIL import Image
-
-        icon = Image.open(path).convert("RGBA")
-        if icon.width <= 0 or icon.height <= 0:
-            return False
-        icon_height = max(1, int(icon.height * icon_width / icon.width))
-        icon = _resize_image(icon, (icon_width, icon_height)).convert("RGBA")
-
-        pixels = icon.load()
-        for py in range(icon.height):
-            for px in range(icon.width):
-                r, g, b, a = pixels[px, py]
-                if a > 0 and r >= 245 and g >= 245 and b >= 245:
-                    pixels[px, py] = (0, 0, 0, a)
-
-        img.paste(icon, (pos[0], pos[1] + max((icon_width - icon_height) // 2, 0)), icon)
-        return True
-    except Exception:
+        with Image.open(path) as source:
+            icon = source.convert("RGBA")
+    except OSError:
         return False
+
+    # Preserve dark interior strokes as cutouts when reversing a white glyph.
+    alpha = icon.getchannel("A")
+    mask = ImageChops.multiply(alpha, icon.convert("L"))
+    if mask.getextrema()[1] < 128:
+        mask = alpha
+    bounds = mask.point(lambda a: 255 if a >= 32 else 0).getbbox()
+    if not bounds:
+        return False
+    mask = ImageOps.contain(mask.crop(bounds), (icon_width, icon_width), method=_resampling_lanczos())
+    x = pos[0] + (icon_width - mask.width) // 2
+    y = pos[1] + (icon_width - mask.height) // 2
+    img.paste("#090d13", (x, y, x + mask.width, y + mask.height), mask)
+    return True
 
 
 def _perk_region(regions, box, lookup, perk):
@@ -1853,43 +1861,76 @@ def _perk_region(regions, box, lookup, perk):
     parts = re.split(r"<br\s*/?>|\n", str(info.get("name") or ""), flags=re.I)
     title = plain(parts[0]) or "未知威能"
     desc = info.get("description") or info.get("desc") or " ".join(parts[1:])
+    level = _perk_level(perk)
+    if level in (1, 2):
+        title += " · 次级威能" if level == 1 else " · 主要威能"
     regions.append({"box": box, "title": title, "fields": {"效果": plain(desc) or "暂无描述"}, "perk": True})
 
 
-def _draw_perks(draw: Any, img: Any, config: Dict[str, Any], perks: Sequence[Dict[str, Any]], y: float, row_h: float, regions=None) -> None:
+@lru_cache(maxsize=4)
+def _scoreboard_perk_frame(diameter: int) -> Any:
+    """A round white disc with translucent side arcs that take on the team's color."""
+    from PIL import Image, ImageDraw
+
+    scale = 4
+    margin = round(diameter * 0.135)
+    width = diameter + margin * 2
+    height = diameter + 2
+    frame = Image.new("RGBA", (width * scale, height * scale))
+    draw = ImageDraw.Draw(frame)
+    ring = (0, (1 - margin) * scale, width * scale - 1, (height - 1 + margin) * scale - 1)
+    for angle in (0, 180):
+        draw.arc(ring, angle - 53, angle + 53, fill=(255, 255, 255, 124), width=round(diameter * scale * 0.065))
+    draw.ellipse((margin * scale, scale, (width - margin) * scale - 1, (height - 1) * scale - 1), fill="white")
+    return _resize_image(frame, (width, height))
+
+
+def _perk_level(perk: Any) -> int:
+    return _safe_int(perk.get("perkLevel") or perk.get("level")) if isinstance(perk, dict) else 0
+
+
+def _scoreboard_perk_slots(perks: Sequence[Any]) -> list[tuple[int, Any]]:
+    """Respect explicit minor/major levels, and preserve order for legacy ID lists."""
+    slots = {}
+    pending = []
+    for perk in perks[:2]:
+        if not perk or perk == "0":
+            continue
+        level = _perk_level(perk)
+        if level in (1, 2) and level - 1 not in slots:
+            slots[level - 1] = perk
+        else:
+            pending.append(perk)
+    free = (i for i in range(2) if i not in slots)
+    slots.update(zip(free, pending))
+    return sorted(slots.items())
+
+
+def _draw_perks(
+    draw: Any, img: Any, perk_lookup: Dict[str, Dict[str, Any]], perks: Sequence[Any],
+    y: int, row_h: int, regions=None,
+) -> None:
     if not perks:
         return
-    bg_path = RESOURCE_DIR / "perk_bg.png"
-    perk_lookup = _perk_lookup(config)
-    for idx, perk in enumerate(list(perks)[:2]):
+    diameter = 52 if row_h > 75 else 48
+    frame = _scoreboard_perk_frame(diameter)
+    inner = round(diameter * 0.62)
+    mid = (SCOREBOARD_PERKS_X + SCOREBOARD_STATS_X) // 2
+    py = y + (row_h - frame.height) // 2
+    for slot, perk in _scoreboard_perk_slots(perks):
         candidates = _perk_guid_candidates(perk)
-        perk_info = next((perk_lookup.get(candidate) for candidate in candidates if perk_lookup.get(candidate)), {})
-        icon_url = perk_info.get("icon") or (perk.get("icon") if isinstance(perk, dict) else None)
-        size = max(int(62 * row_h / 82), 18)
-        x = int(320 + idx * (size + 4))
-        py = int(y + (row_h - size) / 2)
-        _perk_region(regions, [x, py, size, size], perk_lookup, perk)
-        if bg_path.exists():
-            try:
-                from PIL import Image
-
-                bg = _resize_image(Image.open(bg_path).convert("RGBA"), (size, size))
-                img.paste(bg, (x, py), bg)
-            except Exception:
-                draw.rectangle((x, py, x + size, py + size), outline=(255, 190, 60))
-        else:
-            draw.rectangle((x, py, x + size, py + size), outline=(255, 190, 60))
-        if icon_url:
-            inner = max(int(size * 0.55), 12)
-            pasted = _paste_perk_icon(
-                img,
-                icon_url,
-                (x + (size - inner) // 2, py + (size - inner) // 2),
-                inner,
-            )
-            if not pasted:
-                label = _fit_text(draw, str(perk_info.get("name") or candidates[0])[:6], _font(10), size - 6)
-                draw.text((x + 3, py + size // 2 - 6), label, font=_font(10), fill=(230, 235, 245))
+        info = next((perk_lookup[key] for key in candidates if key in perk_lookup), {})
+        inline = perk if isinstance(perk, dict) else {}
+        x = mid - frame.width - 2 if slot == 0 else mid + 2
+        _perk_region(regions, [x, py, frame.width, frame.height], perk_lookup, perk)
+        img.alpha_composite(frame, (x, py))
+        cx, cy = x + frame.width // 2, py + frame.height // 2
+        icon_url = info.get("icon") or inline.get("icon")
+        if not _paste_perk_icon(img, icon_url, (cx - inner // 2, cy - inner // 2), inner):
+            name = str(info.get("name") or inline.get("name") or "").split("<", 1)[0]
+            font = _font_chinese(10) if name else _font_meta(diameter // 3)
+            label = _fit_text(draw, name or "?", font, diameter - 8)
+            draw.text((cx, cy), label, font=font, fill="#1d253a", anchor="mm")
 
 
 def _extract_player_perks(player: Dict[str, Any]) -> list[Any]:
@@ -1971,11 +2012,13 @@ def _draw_ban_heroes(img: Any, draw: Any, data: Dict[str, Any], config: Dict[str
     if not banned:
         return
     font = _font(20)
-    draw.text((1165, 742), "BAN HEROES", font=_font(24, prefer_en=True), fill=(245, 245, 245))
+    left = SCOREBOARD_PANEL_X + SCOREBOARD_PANEL_PAD
+    draw.text((left, 742), "BAN HEROES", font=_font(24, prefer_en=True), fill=(245, 245, 245))
+    spread = img.width - SCOREBOARD_PANEL_PAD - left - 104
     for idx, hero in enumerate(banned[:4]):
-        x = 1165 + idx * 138
+        x = left + round(idx * spread / 3)
         y = 786
-        draw.rounded_rectangle((x, y, x + 104, y + 104), radius=8, outline=(225, 0, 18), width=4)
+        draw.rounded_rectangle((x, y, x + 103, y + 103), radius=8, outline=(225, 0, 18), width=4)
         _paste_icon_from_url(img, _hero_icon_url(hero), (x + 8, y + 8), (88, 88), ("heroes", "misc"))
         name = str(hero.get("name") or hero.get("heroGuid") or "")
         draw.text((x + 52, y + 120), _fit_text(draw, name, font, 104), font=font, fill=(245, 245, 245), anchor="ma")
