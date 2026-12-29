@@ -293,6 +293,28 @@ class IDPoolDB:
             except Exception:
                 pass
 
+    def get_hero_stat_means(self, hero_guids: Iterable[str]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+        """One read-only snapshot of existing all-rank averages, with no raw-data fallback."""
+        heroes = sorted({str(g) for g in hero_guids if g})
+        if not heroes or not self.db_path.is_file():
+            return {}
+        params = ",".join("?" for _ in heroes)
+        conn = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)
+        try:
+            if not self._table_exists(conn, COMP_DATA_SUMMARY_TABLE):
+                return {}
+            rows = conn.execute(
+                f"""SELECT hero_guid, statmap_name, sample_count,
+                           CASE WHEN sample_count >= 2 THEN avg_value END
+                    FROM {COMP_DATA_SUMMARY_TABLE}
+                    WHERE rank_bucket_key = ? AND hero_guid IN ({params})""",
+                (OVERALL_RANK_BUCKET_KEY, *heroes),
+            )
+            return {(str(hero), str(stat)): {"count": count, "avg": avg}
+                    for hero, stat, count, avg in rows}
+        finally:
+            conn.close()
+
     def get_statmap_summary(
         self,
         hero_guid: str,
