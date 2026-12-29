@@ -4,7 +4,7 @@ from __future__ import annotations
 from .mechanics import match_styles
 from .titles import PAIRS, SIGNATURES
 
-VERSION = "career-personality-v2"
+VERSION = "career-personality-v3"
 MIN_PERSONA_HOURS = 10
 MAIN = 50
 PAIR_EACH, PAIR_TOTAL = 15, 45
@@ -14,7 +14,7 @@ def _share(hours, total):
     return f"{hours / total:.1%}".replace(".0%", "%")
 
 
-def _bonus(heroes, total):
+def _bonus(heroes, total, *, seasonal=False):
     """Bonus titles never change the scoring or break ties."""
     lead = heroes[0]
 
@@ -28,11 +28,12 @@ def _bonus(heroes, total):
         }
 
     name, hours = lead["name"], lead["hours"]
+    period = "本赛季" if seasonal else "生涯"
     if (name in SIGNATURES and hours * 100 >= MAIN * total
             and (len(heroes) == 1 or hours > heroes[1]["hours"])):
         return award("signature", "本命专属", SIGNATURES[name], [(name, hours)],
                      f"时长单独第一，占比至少 {MAIN}%",
-                     f"{name}玩了 {hours:g} 小时，独占你的生涯时长 {_share(hours, total)}。")
+                     f"{name}玩了 {round(hours, 2):g} 小时，独占你的{period}时长 {_share(hours, total)}。")
 
     # Never use alphabetical order to choose between tied runners-up.
     if len(heroes) >= 2 and (len(heroes) == 2 or heroes[1]["hours"] > heroes[2]["hours"]):
@@ -42,12 +43,12 @@ def _bonus(heroes, total):
         if pair and other["hours"] * 100 >= PAIR_EACH * total and combined * 100 >= PAIR_TOTAL * total:
             return award("combo", "双英雄彩蛋", pair, [(name, hours), (other["name"], other["hours"])],
                          f"前两名命中组合，各占至少 {PAIR_EACH}%，合计至少 {PAIR_TOTAL}%",
-                         f"{name}和{other['name']}包揽前两名，合计 {combined:g} 小时，占 {_share(combined, total)}。")
+                         f"{name}和{other['name']}包揽前两名，合计 {round(combined, 2):g} 小时，占 {_share(combined, total)}。")
 
     return None
 
 
-def build_persona(heroes, total, pool, *, complete):
+def build_persona(heroes, total, pool, *, complete, seasonal=False):
     base = {"rule_version": VERSION, "bonus": None, "alternate": None, "evidence": [], "chips": []}
 
     def pending(status, title, summary, rule):
@@ -59,7 +60,9 @@ def build_persona(heroes, total, pool, *, complete):
     if not complete:
         return pending("incomplete_tags", "英雄档案待补全", "部分记录或英雄标签不全，先看看已知时长。", "需完整的核心标签和有效记录")
     if total < MIN_PERSONA_HOURS:
-        return pending("low_sample", "人格积累中", f"已记录 {total:g} 小时，再攒 {MIN_PERSONA_HOURS - total:g} 小时就能揭晓。",
+        text = (f"本赛季打满 {MIN_PERSONA_HOURS} 小时，揭晓你的称号。" if seasonal else
+                f"已记录 {total:g} 小时，再攒 {MIN_PERSONA_HOURS - total:g} 小时就能揭晓。")
+        return pending("low_sample", "人格积累中", text,
                        f"该模式至少需要 {MIN_PERSONA_HOURS} 小时有效记录")
 
     matching = match_styles(heroes, total)
@@ -74,7 +77,7 @@ def build_persona(heroes, total, pool, *, complete):
     if len(matches) > 1:
         secondary = {key: matches[1][key] for key in ("title", "score", "tied")}
     alternate = None
-    if len(heroes) > 1 and heroes[0]["hours"] > heroes[1]["hours"]:
+    if not seasonal and len(heroes) > 1 and heroes[0]["hours"] > heroes[1]["hours"]:
         rest = sum(h["hours"] for h in heroes[1:])
         if rest >= MIN_PERSONA_HOURS:
             retry = match_styles(heroes[1:], rest)
@@ -88,5 +91,5 @@ def build_persona(heroes, total, pool, *, complete):
             "summary": "，".join(f"{a['label']}匹配 {a['share_pct']:g}%" for a in axes) + "。",
             "rule": "至少一位英雄同时满足四项。各项按命中英雄的时长占比加权，同一英雄每项只计一次。",
             "chips": [axes[0]["targets"][0], subrole, pool],
-            "anchors": best["anchors"], "runner_up": secondary, "bonus": _bonus(heroes, total),
+            "anchors": best["anchors"], "runner_up": secondary, "bonus": _bonus(heroes, total, seasonal=seasonal),
             "alternate": alternate}

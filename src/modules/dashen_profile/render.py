@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from ..stat_icons import draw_stat_icon
 import logging
+from ...constants.rank_queues import ROLE_ICON_FILENAMES
 from ...constants.ranks import RAW_RANK_ID_TO_NAME, rank_name_cn, raw_rank_score_parts
 from ..appreciation import load_appreciation_icon
 from ..map_modes import draw_map_mode_icon
@@ -59,11 +60,6 @@ from .engine import _standard_group, _is_quick_match, _select_stats_summary, Her
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 RESOURCE_DIR = resolve_resource_dir()
 QUERY_TOOL_ASSET_DIR = RESOURCE_DIR / "query_tool_assets"
-ROLE_ICON_FILENAMES = {
-    "tank": "tank.png",
-    "dps": "dps.png",
-    "healer": "healer.png",
-}
 
 STR_NO_TITLE = "无头衔"
 STR_INFO_SWITCH_MODE = "[INFO] 在指令后附加*号可切换为查询竞技模式比赛数据"

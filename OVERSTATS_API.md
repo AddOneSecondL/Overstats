@@ -996,6 +996,8 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 
 - 默认：主战绩图 + 查询者英雄详细图
 - `show_all_heroes=true`：主战绩图 + 全员瀑布图
+  - 全员图顶部显示「MVP 候选 · 模拟评选」。按单项数据乘权重，取每人得分最高的一项，每队选两人，同分按记分板顺序。名单与展示项均为本地推算，无法保证与游戏内一致。
+  - 英雄明细齐全时同时比较记分板和英雄统计。缺少明细时双方统一按记分板选人，再为入选者展示可用的最佳单项。任意一队不足两人有有效数据时隐藏候选区。无需额外请求。
 - `show_all_heroes=true` 且 `analyze=true`：主战绩图 + 全员瀑布图 + AI锐评图
 - `match_kind == "fight"`：只返回角斗主图；若请求全员详细 / AI锐评，会追加文本说明
 
@@ -1350,19 +1352,33 @@ JSON 返回 `teams.teammate` 和 `teams.enemy`；每人含 `battletag`、`team_t
 {"player":"Player#12345","mode":"quick","xcxtoken":"<XCXTOKEN>"}
 ```
 
-`player` 支持九位数字 ID 或完整战网名称，`mode` 为 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。只读全生涯累计，不支持指定赛季、开放或 6v6。F1 构建 155905 覆盖 55 位英雄。
+`player` 支持九位数字 ID 或完整战网名称。省略 `season`、传空值或 `total` 时使用小程序生涯累计，需要 `xcxtoken`，支持 `quick`、`competitive`、`stadium_quick`、`stadium_competitive`。F1 构建 155905 覆盖 55 位英雄。
 
-可选 `view` 取 `full`（默认完整长图）、`card`（主卡）或 `detail`（实战页）。`hero` 支持中文名、别名或英文标识，只改变详情聚焦的英雄。指定英雄没有正时长记录返回 404。JSON 始终返回完整分析。单独查看回声实战页的图片请求体如下。
+本赛季卡使用大神的快速或竞技预设职责统计，无需小程序票据。请求示例如下。
+
+```json
+{"player":"Player#12345","mode":"competitive","season":"current"}
+```
+
+赛季查询支持 `quick` 和 `competitive`，无记录返回 404。暂不支持历史赛季、开放或 6v6。`scope=season` 时，`source_scope` 给出所选赛季、模式和队列。`season_pool.groups` 保留全部英雄按出场秒数汇总的打法占比，每位英雄只计入一类。`season_pool.direction` 给出总体倾向，`season_pool.examples` 列出至多三位代表，`heroes[].season_style` 提供 F1 依据和本赛季实战数据。主打法明确时，同一实战特征或已登记双英雄组合覆盖主打法且占全季过半，可进一步细分称号。实际触发来源见 `season_pool.title_source`。本赛季数据不混用生涯雷达、场均或跨赛季样本。
+
+默认返回一张 `card` 主卡，展示称号、台词、打法概括和关键数据。可选 `view=detail` 查看单英雄精简详情，`view=full` 合并两张图。单独传 `hero` 时默认查看该英雄详情，支持中文名、别名或英文标识。选择英雄不改变主称号。JSON 保留完整分析。指定英雄没有正时长记录返回 404。单独查看回声生涯详情的图片请求体如下。
 
 ```json
 {"player":"Player#12345","mode":"quick","hero":"echo","view":"detail","xcxtoken":"<XCXTOKEN>"}
 ```
 
+#### 生涯累计字段
+
 `heroes[].specialties` 给出英雄特色数据、F1 来源、每 10 分钟、累计和单场最佳。小程序的同英雄中位数与前 20% 线在 `statistics`，个人其他同职责英雄的时长加权均值在 `other_role_mean`。`sample_mean` 使用本地匿名混合模式、赛季和段位的同英雄记录，不能代表全服。出场时长中位数满 3 分钟、至少 2 条记录才显示样本均值，至少 5 条且均值大于零才计算相对差异。
 
 `combat` 包含实战副称号、目标时间、职责雷达、按英雄时长加权的表现和样本覆盖信息。`dimensions.mechanics` 给出六类 F1 机制覆盖及移除最常用英雄后的变化。缺失数据不按零处理。
 
-主称号按职责、子职责、F1 武器与技能标签匹配。可在 `persona.evidence` 查看分项时长、得分和命中的技能，在 `persona.f1` 查看构建号与标签覆盖率。`persona.bonus` 是可选彩蛋，`persona.alternate` 是排除最常用英雄后的重算结果。原有 `heroes`、`dimensions`、`statistics`、`data_overlay` 和 `notes` 仍保留。匹配分只描述英雄偏好。票据仅通过请求体传入。
+`persona.title` 为实战与英雄池共同决定的主称号。`persona.playstyle` 记录触发条件、代表英雄、证据和投票。英雄时长满 5 小时才参与实战判定，结合对同英雄中位数的相对表现、技能记录、目标时间和收尾占比。缺乏明确倾向时回退到英雄池称号。胜率和 KDA 不决定称号。
+
+判定完成后，`persona.explanation` 返回主卡的判定依据类型、时长背景、称号解释和示例英雄。主卡最多展示两位实际影响称号的英雄，逐英雄的依据在 `persona.playstyle.votes[].evidence`。同英雄对照同时显示个人每 10 分钟数据和相对中位数的差异。`persona.explanation.details` 在按英雄实战判定时按英雄名给出最多两项补充数据，包含 `key`、`label`、`value` 和 `unit`，只用于展示。按职责雷达判定时只展示职责整体数据。
+
+`persona.pool_match` 保留原英雄池结果。`persona.score` 和 `persona.evidence` 仍对应职责、子职责、F1 武器及技能匹配，`persona.f1` 给出构建号与标签覆盖率。`persona.bonus` 是可选彩蛋，`persona.alternate` 在排除最常用英雄后重新判定。票据仅通过请求体传入。
 
 完整口径与维护说明见 [生涯人格模块](src/modules/career_personality/README.md)。
 

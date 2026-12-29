@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from ..appreciation import load_appreciation_icon
 from ..stat_icons import draw_stat_icon
 from ..map_modes import draw_map_mode_icon
-from ..dashen_summary.runtime import match_awards
+from ..match_performance import GRADE_HINT, score_match, score_text
 
 from ..subroles import draw_subrole_badge, get_subrole
 
@@ -49,6 +50,11 @@ except ModuleNotFoundError:
     from src.modules.risk_status import draw_risk_status_badge, measure_risk_status_badge
 
 from ..dashen_stat_supplements import is_per_second_stat
+from .accolades import FINAL_HIT_GUID, Accolade, select_accolades
+from .scoreboard import (
+    active_match, likely_departure as _likely_departure, match_stat as _match_stat,
+    personal_ranks, result_code, verified_score,
+)
 from .render import (
     RenderedImage,
     _cached_path_for_url,
@@ -58,11 +64,13 @@ from .render import (
     _fit_text,
     _font,
     _font_chinese,
+    _font_en_oblique,
     _font_meta,
     _font_num_display,
     _hero_icon_url,
     _load_role_icon_asset,
     _load_ow_config,
+    _paste_map_image,
     _paste_perk_icon,
     _perk_guid_candidates,
     _perk_lookup,
@@ -80,7 +88,6 @@ GAME_TIME_GUID = "603482350067646497"
 KILL_GUID = "603482350067646495"
 ASSIST_GUID = "603482350067648392"
 DEATH_GUID = "603482350067646506"
-FINAL_HIT_GUID = "603482350067648623"
 TITLE_COLOR_RE = re.compile(r"^#([0-9A-Fa-f]{6})$")
 MAX_GROUP_TITLES_PER_PLAYER = 3
 HIGHLIGHT_COLORS = {
@@ -287,14 +294,22 @@ def _load_icon_rgba(url: str, *, size: Optional[tuple[int, int]]) -> Any:
         return None
 
 
+def _match_hero_art(info: dict[str, Any], hero: dict[str, Any], size: int) -> Any:
+    from PIL import Image
+    from ..dashen_profile.progression import hero_art
+
+    # Match records don't carry progression levels. Use a neutral frame.
+    guid = info.get("heroGuid") or hero.get("heroGuid") or hero.get("heroId")
+    art = hero_art(str(guid), 0, lambda: _load_icon_rgba(_hero_icon_url(info, hero), size=None))
+    return art.resize((size, size), Image.Resampling.LANCZOS)
+
+
 def build_target_hero_icons(hero_list: Sequence[dict[str, Any]], *, size: int = 36) -> list[Any]:
     icons = []
     config = _load_ow_config()
     for hero in list(hero_list or [])[:6]:
         hero_info = _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
-        icon = _load_icon_rgba(_hero_icon_url(hero_info, hero), size=(size, size))
-        if icon is not None:
-            icons.append(icon)
+        icons.append(_match_hero_art(hero_info, hero, size))
     return icons
 
 
@@ -473,6 +488,11 @@ FALLBACK_STAT_LABELS = {
     DEATH_GUID: "阵亡",
     FINAL_HIT_GUID: "最后一击",
     GAME_TIME_GUID: "游戏时间",
+    "603482350067647671": "对英雄伤害量",
+    "603482350067646913": "治疗量",
+    "603482350067648397": "抵挡伤害量",
+    "603482350067648534": "目标争夺时间",
+    "603482350067646509": "单独消灭",
 }
 
 
@@ -522,12 +542,90 @@ def _draw_legend(draw: Any, x: int, y: int, font: Any) -> None:
         current_x += _draw_mixed(draw, (current_x, y), text, int(getattr(font, "size", 14)), color)
 
 
+def _draw_player_portrait(
+    image: Any, name: str, icon_url: str, x: int, y: int, size: int,
+) -> None:
+    from PIL import Image, ImageDraw, ImageOps
+
+    draw = ImageDraw.Draw(image)
+    border = max(2, round(size / 28))
+    inner = size - 2 * border
+    draw.rounded_rectangle((x, y, x + size - 1, y + size - 1), radius=round(size / 18), fill="white")
+    portrait = _load_icon_rgba(icon_url, size=None) if icon_url else None
+    if portrait is not None:
+        portrait = ImageOps.fit(portrait, (inner, inner), method=Image.Resampling.LANCZOS)
+        image.alpha_composite(portrait, (x + border, y + border))
+    else:
+        draw.rounded_rectangle((x + border, y + border, x + size - border - 1, y + size - border - 1),
+                               radius=3, fill="#496485")
+        draw.text((x + size // 2, y + size // 2), name[0].upper(), anchor="mm",
+                  font=_font_chinese(round(size * 3 / 7)), fill="white")
+
+
+def _draw_player_card(
+    image: Any, config: dict[str, Any], player_name: str, card: dict[str, Any],
+    *, map_guid: Any, bnet_id: Any, risk_status: Any, subtitle: str = "",
+    map_image: Any = None, reserve_right: int = 0,
+) -> None:
+    from PIL import Image, ImageDraw, ImageOps
+
+    # Fade the map into a solid background behind the name and badges.
+    banner = Image.new("RGBA", (image.width, 110), "#2E425F")
+    scenery = Image.new("RGBA", (image.width * 2 // 3, banner.height), "#466589")
+    if map_image is not None:
+        scenery = ImageOps.fit(map_image.convert("RGBA"), scenery.size, method=Image.Resampling.LANCZOS)
+    else:
+        _paste_map_image(scenery, _find_map(config, map_guid), (0, 0), scenery.size)
+    fade = Image.new("L", (scenery.width, 1))
+    fade.putdata([min(205, x * 255 // scenery.width) for x in range(scenery.width)])
+    banner.paste(scenery, (image.width - scenery.width, 0), fade.resize(scenery.size))
+    image.paste(banner, (0, 0))
+    draw = ImageDraw.Draw(image)
+
+    name, _, number = str(player_name or "").strip().partition("#")
+    name = name.strip() or "本场玩家"
+    _draw_player_portrait(image, name, str(card.get("icon") or "").strip(), 28, 20, 112)
+
+    name_font = _font_en_oblique(58) if name.isascii() else _font_chinese(40)
+    label = _fit_text(draw, name.upper() if name.isascii() else name, name_font, 390)
+    left, top, right, bottom = draw.textbbox((0, 0), label, font=name_font)
+    draw.text((160 - left, 42 - (top + bottom) // 2), label, font=name_font, fill="white")
+    x = 160 + right - left + 12
+    if number.strip():
+        tag_font = _font_en_oblique(29)
+        tag = _fit_text(draw, "#" + number.strip(), tag_font, 106)
+        draw.text((x, 52), tag, font=tag_font, anchor="lm", fill="#CBDBEE")
+        x += _text_width(draw, tag, tag_font) + 12
+    appreciation = load_appreciation_icon(config, card.get("level"), 48)
+    if appreciation is not None:
+        image.alpha_composite(appreciation, (x, 18))
+        x += appreciation.width + 12
+    risk_w, _ = draw_risk_status_badge(
+        draw, x, 30, risk_status, font=_font_chinese(12), compact=True,
+        padding_x=7, padding_y=3, max_width=132,
+    )
+    if risk_w:
+        x += risk_w + 10
+    _draw_title_badges(draw, _group_titles(bnet_id), x, 42, image.width - 28 - reserve_right,
+                       badge_height=28, max_badge_width=138, max_font_size=16)
+    title = subtitle or str(card.get("title") or "").strip()
+    if not title or title == "无头衔":
+        title = "对局详细数据"
+    title_font = _font_chinese(21)
+    draw.text((160, 84), _fit_text(draw, title, title_font, 520),
+              font=title_font, anchor="lm", fill="#91DEFF")
+
+
 def render_player_hero_detail(
     player_name: str,
     player_detail: dict[str, Any],
     *,
     match_game_time_sec: Any = None,
     regions: list | None = None,
+    player_card: dict[str, Any] | None = None,
+    map_guid: Any = None,
+    bnet_id: Any = None,
+    risk_status: Any = None,
 ) -> RenderedImage:
     from PIL import Image, ImageDraw
 
@@ -546,17 +644,12 @@ def render_player_hero_detail(
     stat_value_w = 86
     stat_delta_w = 62
     stat_bar_w = 66
-    legend_h = 62
-
-    if not hero_list:
-        image = Image.new("RGBA", (card_width, 220), (20, 24, 34, 255))
-        draw = ImageDraw.Draw(image)
-        draw.text((36, 38), f"{player_name} 对局详细", font=_font_chinese(32), fill=(255, 255, 255, 255))
-        draw.text((36, 110), "这场没有可用的英雄详细数据。", font=_font_chinese(22), fill=(200, 208, 220, 255))
-        return _pil_to_rendered(image)
+    # Same-play reports supply their own header. An empty card still shows the player.
+    has_player_card = player_card is not None
+    content_y = 164 if has_player_card else page_padding + 62
 
     layout_rows = []
-    total_height = page_padding + legend_h
+    total_height = content_y
     for hero in hero_list:
         stat_rows = _hero_stat_rows(config, hero, rank_info=player_detail.get("rankInfo") or {})
         rows_per_col = max(1, math.ceil(len(stat_rows) / 2))
@@ -564,18 +657,29 @@ def render_player_hero_detail(
         block_h = 107 + rows_per_col * stat_row_h
         layout_rows.append((hero, stat_rows, block_h))
         total_height += block_h + card_gap
-    total_height += page_padding - card_gap
+    total_height += (page_padding - card_gap) if hero_list else 130
 
     image = Image.new("RGBA", (card_width, total_height), (18, 22, 30, 255))
     draw = ImageDraw.Draw(image, "RGBA")
-    draw.text((page_padding, 20), "对局详细数据", font=_font_chinese(28), fill=(255, 255, 255, 255))
-    _draw_legend(draw, page_padding, 58, _font_chinese(16))
-    draw.text((card_width - page_padding, 35), f"{len(hero_list)} 位英雄", anchor="rm",
+    if player_card is not None:
+        _draw_player_card(image, config, player_name, player_card, map_guid=map_guid,
+                          bnet_id=bnet_id, risk_status=risk_status)
+    elif hero_list:
+        draw.text((page_padding, 20), "对局详细数据", font=_font_chinese(28), fill="white")
+    else:
+        draw.text((36, 38), f"{player_name} 对局详细", font=_font_chinese(32), fill="white")
+    if not hero_list:
+        draw.text((36, content_y + 20), "这场没有可用的英雄详细数据。", font=_font_chinese(22), fill=(200, 208, 220, 255))
+        return _pil_to_rendered(image)
+
+    _draw_legend(draw, 160 if has_player_card else page_padding, content_y - 32, _font_chinese(16))
+    count_y = content_y - 24 if has_player_card else 35
+    draw.text((card_width - page_padding, count_y), f"{len(hero_list)} 位英雄", anchor="rm",
               font=_font_chinese(18), fill=(177, 207, 232))
 
     hero_lookup = {str(hero.get("heroGuid")): hero for hero in config.get("heroList", []) or [] if hero.get("heroGuid")}
     perk_lookup = _perk_lookup(config)
-    y = page_padding + legend_h
+    y = content_y
     for hero, stat_rows, block_h in layout_rows:
         box = (page_padding, y, card_width - page_padding, y + block_h)
         draw.rounded_rectangle(box, radius=16, fill=(33, 38, 52, 255), outline=(72, 90, 118, 180), width=2)
@@ -717,49 +821,136 @@ def _perk_icon_url(perk_lookup: Dict[str, Dict[str, Any]], perk: Any) -> str:
     return ""
 
 
+def _waterfall_players(details: Sequence[dict[str, Any]], match: dict[str, Any]) -> list[dict[str, Any]]:
+    """Join leavers from the scoreboard even if their personal report is unavailable."""
+    players = [dict(item) for item in details if isinstance(item, dict) and item.get("heroList")]
+    by_id = {(p.get("team_type"), str(p["bnet_id"])): p for p in players if p.get("bnet_id")}
+    by_tag = {(p.get("team_type"), str(p["name"]).strip().casefold()): p for p in players if p.get("name")}
+    for key, team in (("teammateList", "teammate"), ("enemyList", "enemy")):
+        for row in match.get(key) or []:
+            if not isinstance(row, dict) or not _likely_departure(row):
+                continue
+            bnet_id = str(row.get("bnetId") or "").strip()
+            name = str(row.get("name") or "").strip()
+            player = by_id.get((team, bnet_id)) or by_tag.get((team, name.casefold()))
+            if player is None:
+                player = {
+                    "name": name or "匿名玩家", "team_type": team, "bnet_id": bnet_id,
+                    "riskStatus": row.get("riskStatus"), "heroList": [],
+                }
+                players.append(player)
+            player["departure"] = row
+    return players
+
+
+def _draw_accolades(image: Any, draw: Any, picks: list[Accolade], complete: bool,
+                    config: dict, x: int, y: int, columns: int, card_h: int, gap: int) -> None:
+    """Keep each team's two highlights together on narrow reports."""
+    title_face = _font_chinese(25)
+    draw.text((x, y + 15), "高光", font=title_face, fill="#FFC66E", anchor="lm")
+    title_x = x + _text_width(draw, "高光", title_face)
+    draw.text((title_x, y + 15), "表现", font=title_face, fill="#F5F7FA", anchor="lm")
+    note = "记分板与英雄明细" if complete else "按记分板选取"
+    face = _font_chinese(15)
+    badge_x = title_x + _text_width(draw, "表现", title_face) + 14
+    end = badge_x + _text_width(draw, note, face) + 18
+    draw.rounded_rectangle((badge_x, y + 2, end, y + 29), radius=5, fill="#3D352D")
+    draw.text((badge_x + 9, y + 15), note, font=face, fill="#FFCB81", anchor="lm")
+    draw.line((end + 16, y + 15, image.width - x, y + 15), fill="#33455C", width=1)
+
+    available = image.width - x * 2 + gap
+    for index, pick in enumerate(picks):
+        row, col = divmod(index, columns)
+        left = x + available * col // columns
+        right = x + available * (col + 1) // columns - gap - 1
+        top = y + 44 + row * (card_h + gap)
+        ally = pick.team == "teammate"
+        fill = "#284956" if ally else "#553642"
+        accent = "#68DEC9" if ally else "#FF9199"
+        team = "我方" if ally else "敌方"
+        info = _find_hero(config, pick.hero)
+        hero_name = str(info.get("name") or "")
+        draw.rounded_rectangle((left, top, right, top + card_h - 1), radius=10, fill="#202D40")
+        draw.rectangle((left, top, right, top + 46), fill=fill)
+        draw.rectangle((left, top, left + 4, top + card_h - 1), fill=accent)
+        image.alpha_composite(_match_hero_art(info, {"heroId": pick.hero}, card_h), (left + 3, top))
+
+        tx = left + card_h + 10
+        tag = f"{team}  ·  {hero_name}" if hero_name else team
+        tag_font = _font_chinese(16)
+        draw.text((right - 16, top + 23), tag, font=tag_font, fill=accent, anchor="rm")
+        name = pick.name.partition("#")[0].strip() or "匿名玩家"
+        name_font = _font_en_oblique(32) if name.isascii() else _font_chinese(22)
+        name_limit = right - tx - 28 - _text_width(draw, tag, tag_font)
+        label = _fit_text(draw, name.upper() if name.isascii() else name, name_font, name_limit)
+        draw.text((tx, top + 23), label, font=name_font, fill="white", anchor="lm")
+
+        mid = top + (46 + card_h) // 2
+        value_font = _font_num_display(37) if pick.display.isascii() else _font_chinese(26)
+        value_w = _text_width(draw, pick.display, value_font)
+        draw.text((right - 16, mid), pick.display, font=value_font, fill=accent, anchor="rm")
+        draw_stat_icon(draw, tx, mid, 24, pick.stat, hero=pick.hero, guid=pick.guid)
+        label_w = right - tx - value_w - 60
+        face = _fit_font_for_badge(draw, pick.stat, label_w, 20, 14)
+        draw.text((tx + 32, mid), _fit_text(draw, pick.stat, face, label_w),
+                  font=face, fill="#E5ECF5", anchor="lm")
+
+
 def render_all_players_waterfall(
     all_player_data: Sequence[dict[str, Any]],
     *,
+    match_data: dict[str, Any] | None = None,
+    show_accolades: bool = False,
     match_game_time_sec: Any = None,
+    player_name: str = "",
+    player_card: dict[str, Any] | None = None,
+    map_guid: Any = None,
+    bnet_id: Any = None,
+    risk_status: Any = None,
 ) -> RenderedImage:
-    # Keep the overshop-compatible layout here:
-    # teammates in one horizontal row, enemies in one horizontal row.
-
     from PIL import Image, ImageDraw
 
     config = _load_ow_config()
-    players = [dict(item) for item in all_player_data if isinstance(item, dict) and item.get("heroList")]
+    players = _waterfall_players(all_player_data, match_data or {})
+    banner_offset = 124 if player_card is not None else 0
+
+    def _draw_banner(canvas: Any) -> None:
+        if player_card is None:
+            return
+        map_name = _find_map(config, map_guid).get("name")
+        subtitle = f"全员详细数据  ·  {map_name}" if map_name else "全员详细数据"
+        _draw_player_card(canvas, config, player_name, player_card, map_guid=map_guid,
+                          bnet_id=bnet_id, risk_status=risk_status, subtitle=subtitle)
+
     if not players:
-        image = Image.new("RGBA", (960, 180), (18, 22, 30, 255))
+        image = Image.new("RGBA", (960, banner_offset + 180), (18, 22, 30, 255))
+        _draw_banner(image)
         draw = ImageDraw.Draw(image, "RGBA")
-        draw.text((32, 42), "暂无可渲染的全员详细数据", font=_font_chinese(28), fill=(255, 255, 255, 255))
-        draw.text((32, 98), "本场没有抓取到足够的公开英雄详细。", font=_font_chinese(18), fill=(180, 188, 202, 255))
+        draw.text((32, banner_offset + 42), "暂无可渲染的全员详细数据", font=_font_chinese(28), fill=(255, 255, 255, 255))
+        draw.text((32, banner_offset + 98), "本场没有抓取到足够的公开英雄详细。", font=_font_chinese(18), fill=(180, 188, 202, 255))
         return _pil_to_rendered(image)
 
     pad = 24
     player_w = 370
     col_gap = 12
-    team_row_gap = 28 if any(item.get("team_type") == "teammate" for item in players) and any(item.get("team_type") != "teammate" for item in players) else 0
-    header_h = 78
-    title_row_h = 22
-    after_title_gap = 7
-    stat_row_h = 26
-    stat_gap = 4
-    hero_header_h = 54
-    hero_gap = 7
-    bottom_pad = 38
+    team_row_gap = 28
+    header_h = 74
+    titles = {id(player): _group_titles(player.get("bnet_id")) for player in players}
+    after_title_gap = 14
+    stat_row_h = 36
+    stat_gap = 6
+    hero_header_h = 84
+    hero_gap = 10
+    bottom_pad = 48
     promoted_stat_guids = {KILL_GUID, ASSIST_GUID, DEATH_GUID, GAME_TIME_GUID}
 
-    bg_color = (24, 24, 34, 255)
-    card_color = (38, 40, 52, 255)
-    header_color = (47, 50, 64, 255)
-    row_color_a = (45, 48, 60, 255)
-    row_color_b = (35, 38, 49, 255)
+    bg_color = "#121923"
+    card_color = "#202D40"
+    row_color = "#2B3A50"
     teammate_color = (78, 180, 122, 255)
     enemy_color = (215, 78, 82, 255)
-    text_dim = (188, 192, 202, 255)
+    text_dim = "#C1D2E6"
     text_main = (245, 247, 250, 255)
-    accent_gold = (255, 212, 96, 255)
 
     role_order = {"tank": 0, "dps": 1, "healer": 2}
     role_badges = {
@@ -776,7 +967,7 @@ def render_all_players_waterfall(
 
     def _played_roles(player: dict[str, Any]) -> list[str]:
         roles = set()
-        for hero in _player_heroes(player):
+        for hero in _player_heroes(player) or [player.get("departure") or {}]:
             hero_info = hero_lookup.get(str(hero.get("heroGuid") or hero.get("heroId") or "")) or _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
             role_type = str(hero_info.get("roleType") or "").lower()
             if role_type in role_order:
@@ -785,9 +976,7 @@ def render_all_players_waterfall(
 
     def _primary_role(player: dict[str, Any]) -> str:
         heroes = _player_heroes(player)
-        if not heroes:
-            return ""
-        hero = heroes[0]
+        hero = heroes[0] if heroes else player.get("departure") or {}
         hero_info = hero_lookup.get(str(hero.get("heroGuid") or hero.get("heroId") or "")) or _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
         return str(hero_info.get("roleType") or "").lower()
 
@@ -801,48 +990,64 @@ def render_all_players_waterfall(
             return tag.strip() or text, f"#{num.strip()}"
         return text or "未知玩家", ""
 
-    def _format_ratio(value: Any) -> str:
-        try:
-            seconds = float(value or 0)
-            total_seconds = float(match_game_time_sec or 0)
-        except (TypeError, ValueError):
-            return "0%"
-        if total_seconds <= 0:
-            return "0%"
-        percent = max(0.0, seconds / total_seconds * 100)
-        text = f"{percent:.1f}"
-        if text.endswith(".0"):
-            text = text[:-2]
-        return f"{text}%"
+    try:
+        match_seconds = float(match_game_time_sec or 0)
+    except (TypeError, ValueError):
+        match_seconds = 0
 
-    def _value_fill(band: str) -> tuple[int, int, int, int]:
+    def _value_fill(band: str | None) -> tuple[int, int, int, int]:
         return HIGHLIGHT_COLORS.get(str(band or ""), text_main)
 
-    stat_cell_w = (player_w - 20 - stat_gap) // 2
-    label_font, value_font = _font_chinese(14), _font_num_display(15)
+    active = [p for p in players if not p.get("departure")]
+    teammates = sorted((p for p in active if p.get("team_type") == "teammate"), key=_player_sort_key)
+    enemies = sorted((p for p in active if p.get("team_type") != "teammate"), key=_player_sort_key)
+    leavers = sorted((p for p in players if p.get("departure")),
+                     key=lambda p: (p.get("team_type") != "teammate", _player_sort_key(p)))
+    title_row_h = 22 if any(titles[id(p)] for p in active) else 0
+    exit_title_h = 22 if any(titles[id(p)] for p in leavers) else 0
 
-    def _stat_grid(rows):
-        # Keep short metrics paired, but reserve both cells for a long label or value.
+    # Only the active teams set the output width. For unusually many leavers,
+    # compose their row at normal size and downsample it once, without wrapping.
+    columns = max(len(teammates), len(enemies))
+    image_w = max(900, pad * 2 + columns * (player_w + col_gap) - col_gap)
+    available_w = image_w - 2 * pad
+    exit_w = max(player_w, (available_w + col_gap) // max(1, len(leavers)) - col_gap)
+    exit_strip_w = max(available_w, len(leavers) * (player_w + col_gap) - col_gap)
+    side_header = exit_w >= 2 * player_w + col_gap
+    side_stats = exit_w >= 3 * player_w + 2 * col_gap
+    inner_w = player_w - 20
+    stat_cell_w = (inner_w - stat_gap) // 2
+    label_font, value_font = _font_chinese(14), _font_num_display(16)
+
+    def _stat_grid(rows, single_hero):
+        # Short lists stay readable at full width. Pair compact metrics on longer lists.
+        if single_hero and len(rows) <= 4:
+            return [[row] for row in rows]
         lines = []
+        can_pair = False
         for row in rows:
-            width = label_font.getlength(_display_label(row)) + value_font.getlength(row["value_text"]) + 38
-            wide = width > stat_cell_w
-            if not wide and lines and len(lines[-1]) == 1 and lines[-1][0][1] == stat_cell_w:
-                lines[-1].append((row, stat_cell_w))
+            width = label_font.getlength(_display_label(row)) + value_font.getlength(row["value_text"]) + 44
+            if can_pair and width <= stat_cell_w:
+                lines[-1].append(row)
+                can_pair = False
             else:
-                lines.append([(row, player_w - 20 if wide else stat_cell_w)])
-        for line in lines:
-            if len(line) == 1:
-                line[0] = (line[0][0], player_w - 20)
+                lines.append([row])
+                can_pair = width <= stat_cell_w
         return lines
 
     def _hero_block_meta(player):
         blocks = []
-        for hero in _player_heroes(player):
+        heroes = _player_heroes(player)
+        if not heroes and player.get("departure"):
+            row = player["departure"]
+            return [(row, _resolve_player_hero(config, row), [], hero_header_h + hero_gap, {})]
+        for hero in heroes:
             all_rows = _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {})
             stat_rows = [row for row in all_rows if row["guid"] not in promoted_stat_guids]
-            grid = _stat_grid(stat_rows)
+            grid = _stat_grid(stat_rows, len(heroes) == 1)
             block_h = hero_header_h + len(grid) * stat_row_h + hero_gap
+            if player.get("departure") and side_stats:
+                block_h = max(hero_header_h, len(grid) * stat_row_h) + hero_gap
             hero_guid = str(hero.get("heroGuid") or hero.get("heroId") or "")
             hero_info = hero_lookup.get(hero_guid) or _find_hero(config, hero_guid)
             blocks.append((hero, hero_info, grid, block_h, {row["guid"]: row for row in all_rows}))
@@ -852,19 +1057,18 @@ def render_all_players_waterfall(
 
     def _player_panel_height(player: dict[str, Any]) -> int:
         content_h = sum(block_h for _, _, _, block_h, _ in layouts[id(player)])
-        return header_h + title_row_h + after_title_gap + content_h + 8
-
-    def _team_row_width(team_players: Sequence[dict[str, Any]]) -> int:
-        if not team_players:
-            return 0
-        return len(team_players) * player_w + max(0, len(team_players) - 1) * col_gap
+        if player.get("departure"):
+            if side_header:
+                return max(header_h + exit_title_h, content_h) + after_title_gap
+            return header_h + exit_title_h + after_title_gap + content_h
+        return header_h + title_row_h + after_title_gap + content_h
 
     def _team_row_height(team_players: Sequence[dict[str, Any]]) -> int:
         if not team_players:
             return 0
         return max(_player_panel_height(player) for player in team_players)
 
-    def _draw_role_badge(x0: int, y0: int, role: str) -> None:
+    def _draw_role_badge(image, draw, x0: int, y0: int, role: str) -> None:
         role_icon = _load_role_icon_asset(role, size=(20, 20))
         if role_icon is not None:
             image.paste(role_icon, (x0, y0), role_icon)
@@ -873,37 +1077,96 @@ def render_all_players_waterfall(
         draw.rounded_rectangle((x0, y0, x0 + 20, y0 + 20), radius=5, fill=fill, outline=outline, width=1)
         draw.text((x0 + 10, y0 + 3), short, font=_font_meta(14), fill=outline, anchor="ma")
 
-    def _draw_player_column(player: dict[str, Any], x: int, y: int, team_color: tuple[int, int, int, int], row_h: int) -> None:
-        draw.rectangle((x, y, x + player_w, y + row_h), fill=card_color, outline=(70, 74, 92, 255), width=1)
-        draw.rectangle((x, y, x + player_w, y + header_h), fill=header_color, outline=team_color, width=2)
-        draw.rectangle((x, y, x + 7, y + header_h), fill=team_color)
+    def _draw_hero_summary(image, draw, x, y, width, hero, info, row_map, accent, *, missing=False):
+        image.alpha_composite(_match_hero_art(info, hero, 88), (x - 2, y - 5))
+        name = str(info.get("name") or "未知英雄")
+        name_font = _font_en_oblique(29) if name.isascii() else _font_chinese(21)
+        draw.text((x + 85, y + 22), _fit_text(draw, name, name_font, 122),
+                  font=name_font, fill=text_main, anchor="lm")
 
-        heroes = _player_heroes(player)
-        primary_hero = heroes[0] if heroes else {}
-        primary_info = hero_lookup.get(str(primary_hero.get("heroGuid") or primary_hero.get("heroId") or "")) or _find_hero(config, primary_hero.get("heroGuid") or primary_hero.get("heroId"))
-        avatar_url = str(player.get("icon") or player.get("avatar") or player.get("playerIcon") or "").strip()
-        header_icon = _load_icon_rgba(avatar_url, size=(44, 44)) if avatar_url else None
-        if header_icon is None and primary_hero:
-            header_icon = _load_icon_rgba(_hero_icon_url(primary_info, primary_hero), size=(44, 44))
-        icon_x = x + 15
-        icon_y = y + 12
-        if header_icon is not None:
-            image.paste(header_icon, (icon_x, icon_y), header_icon)
+        if missing:
+            draw.text((x + 85, y + 52), "暂无英雄明细", font=_font_chinese(14), fill=text_dim, anchor="lm")
+            for i, (key, label) in enumerate((("damageTaken", "承受伤害"), ("healingTaken", "受到治疗"))):
+                cx = x + 206 + (2 * i + 1) * (width - 206) // 4
+                value = hero.get(key)
+                draw.text((cx, y + 18), label, font=_font_chinese(14), fill=text_dim, anchor="mm")
+                draw.text((cx, y + 50), _format_stat_value(value) if value is not None else "—",
+                          font=_font_num_display(21), fill=text_main, anchor="mm")
+            return
+
+        seconds = max(0.0, float((hero.get("statMap") or {}).get(GAME_TIME_GUID, 0) or 0))
+        duration = f"{int(seconds // 60):02d}:{int(seconds % 60):02d}"
+        draw.text((x + 85, y + 48), duration, font=_font_meta(15), fill=text_dim, anchor="lm")
+        if match_seconds > 0:
+            ratio = seconds / match_seconds
+            percent = f"{ratio * 100:.1f}".removesuffix(".0") + "%"
+            draw.text((x + 195, y + 48), percent, font=_font_meta(14), fill=accent, anchor="rm")
+            draw.line((x + 85, y + 63, x + 195, y + 63), width=3, fill="#40516A")
+            if ratio:
+                draw.line((x + 85, y + 63, x + 85 + round(110 * min(ratio, 1)), y + 63), width=3, fill=accent)
+
+        for i, (key, label) in enumerate(((KILL_GUID, "消灭"), (ASSIST_GUID, "助攻"), (DEATH_GUID, "阵亡"))):
+            row = row_map.get(key, {})
+            cx = x + 213 + (width - 217) * (2 * i + 1) // 6
+            if i:
+                divider_x = x + 212 + (width - 217) * i // 3
+                draw.line((divider_x, y + 15, divider_x, y + 61), fill="#394B61")
+            draw.text((cx, y + 18), label, font=_font_chinese(14), fill=text_dim, anchor="mm")
+            draw.text((cx, y + 50), row.get("value_text") or "0", font=_font_en_oblique(37),
+                      fill=_value_fill(row.get("band")), anchor="mm")
+
+    def _draw_player_column(image, draw, player, x, y, row_h, width=player_w):
+        # Give sparse stats more breathing room, without stretching a short card to
+        # the height of a teammate who switched heroes several times.
+        blocks = layouts[id(player)]
+        team_color = teammate_color if player.get("team_type") == "teammate" else enemy_color
+        departed = bool(player.get("departure"))
+        horizontal = departed and side_header
+        inline_stats = departed and side_stats
+        header_width = player_w if horizontal else width
+        title_h = exit_title_h if departed else title_row_h
+        natural_h = _player_panel_height(player)
+        line_count = sum(len(grid) for _, _, grid, _, _ in blocks)
+        max_extra = 24 if len(blocks) == 1 and line_count <= 4 else 8
+        extra = 0 if inline_stats else min(max_extra, (row_h - natural_h) // max(1, line_count))
+        step = stat_row_h + extra
+        panel_h = natural_h + extra * line_count
+        if departed or row_h - panel_h <= 48:
+            panel_h = row_h
+        draw.rounded_rectangle((x, y, x + width, y + panel_h), radius=10, fill=card_color)
+        header_fill = "#284956" if team_color == teammate_color else "#553642"
+        accent = "#68DEC9" if team_color == teammate_color else "#FF9199"
+        header_bottom = y + (panel_h if horizontal else header_h)
+        draw.rectangle((x, y, x + header_width, header_bottom), fill=header_fill)
+        draw.rectangle((x, y, x + 4, header_bottom), fill=team_color)
+        if horizontal:
+            current_y = y + after_title_gap + (panel_h - natural_h - extra * line_count) // 2
+            y += (panel_h - header_h - title_h) // 2
         else:
-            draw.rounded_rectangle((icon_x, icon_y, icon_x + 44, icon_y + 44), radius=8, fill=(70, 74, 90, 255), outline=team_color, width=2)
-
+            current_y = header_bottom + title_h + after_title_gap
         display_name, battle_num = _split_name(player.get("name"))
+        avatar_url = str(player.get("icon") or player.get("avatar") or player.get("playerIcon") or "").strip()
+        _draw_player_portrait(image, display_name, avatar_url, x + 14, y + 10, 70)
         roles = _played_roles(player)
-        role_x = x + player_w - 14 - max(0, len(roles) * 20 + (len(roles) - 1) * 5)
+        role_x = x + header_width - 14 - max(0, len(roles) * 20 + (len(roles) - 1) * 5)
         if roles:
             cursor = role_x
             for role in roles:
-                _draw_role_badge(cursor, y + 8, role)
+                _draw_role_badge(image, draw, cursor, y + 15, role)
                 cursor += 25
 
-        info_right = role_x - 10 if roles else x + player_w - 12
-        name_x = icon_x + 54
-        info_w = max(72, info_right - name_x)
+        info_right = role_x - 10 if roles else x + header_width - 12
+        name_x = x + 96
+        appreciation = load_appreciation_icon(config, player.get("appreciation_level"), 34)
+        name_limit = info_right - name_x - (appreciation.width + 8 if appreciation else 0)
+        name_font = _font_en_oblique(34) if display_name.isascii() else _font_chinese(23)
+        label = _fit_text(draw, display_name.upper() if display_name.isascii() else display_name, name_font, name_limit)
+        left, top, right, bottom = draw.textbbox((0, 0), label, font=name_font)
+        draw.text((name_x - left, y + 25 - (top + bottom) // 2), label, font=name_font, fill=text_main)
+        if appreciation is not None:
+            image.alpha_composite(appreciation, (name_x + right - left + 8, y + 8))
+
+        # Reserve the second line for the BattleTag, in-game title and any restriction.
         risk_status = player.get("riskStatus") or player.get("risk_status")
         risk_font = _font_chinese(10)
         risk_width, _, _ = measure_risk_status_badge(
@@ -915,35 +1178,35 @@ def render_all_players_waterfall(
             padding_y=2,
             max_width=88,
         )
-        name_width_limit = max(42, info_w - risk_width - (6 if risk_width else 0))
-        name_font = _font_chinese(20)
-        rendered_name = _fit_text(draw, display_name, name_font, name_width_limit)
-        draw.text((name_x, y + 8), rendered_name, font=name_font, fill=text_main)
+        info_right = x + header_width - 12
         if risk_width:
-            rendered_name_width = _text_width(draw, rendered_name, name_font)
+            info_right -= risk_width
             draw_risk_status_badge(
-                draw,
-                name_x + rendered_name_width + 6,
-                y + 10,
-                risk_status,
-                font=risk_font,
-                compact=True,
-                padding_x=5,
-                padding_y=2,
-                max_width=88,
+                draw, info_right, y + 46, risk_status, font=risk_font, compact=True,
+                padding_x=5, padding_y=2, max_width=88,
             )
+            info_right -= 8
+        cursor = name_x
         if battle_num:
-            draw.text((name_x, y + 32), _fit_text(draw, battle_num, _font_meta(14), info_w), font=_font_meta(14), fill=text_dim)
+            tag_font = _font_en_oblique(21)
+            tag = _fit_text(draw, battle_num, tag_font, 90)
+            draw.text((cursor, y + 54), tag, anchor="lm", font=tag_font, fill="#CBDBEE")
+            cursor += _text_width(draw, tag, tag_font) + 12
+        title = str(player.get("player_title") or "").strip()
+        if title and title != "无头衔":
+            title_font = _font_chinese(15)
+            draw.text((cursor, y + 54), _fit_text(draw, title, title_font, info_right - cursor),
+                      anchor="lm", font=title_font, fill="#91DEFF")
 
         title_y = y + header_h
-        title_list = _group_titles(player.get("bnet_id"))
+        title_list = titles[id(player)]
         if title_list:
             _draw_title_badges(
                 draw,
                 title_list,
                 x + 10,
-                title_y + 11,
-                x + player_w - 10,
+                title_y + 18,
+                x + header_width - 10,
                 badge_height=18,
                 badge_gap=6,
                 max_badge_width=126,
@@ -953,91 +1216,88 @@ def render_all_players_waterfall(
                 min_font_size=9,
             )
 
-        current_y = title_y + title_row_h + after_title_gap
-        for hero, hero_info, grid, _, row_map in layouts[id(player)]:
-            stat_map = hero.get("statMap", {}) or {}
-            hero_guid = str(hero.get("heroGuid") or hero.get("heroId") or "")
-            hero_name = hero_info.get("name") or hero_guid or "未知英雄"
-
-
-            draw.rectangle((x + 10, current_y, x + player_w - 10, current_y + hero_header_h), fill=(30, 32, 42, 255))
-            icon = _load_icon_rgba(_hero_icon_url(hero_info, hero), size=(28, 28))
-            if icon is not None:
-                image.paste(icon, (x + 14, current_y + 4), icon)
-
-            kill_row = row_map.get(KILL_GUID, {})
-            assist_row = row_map.get(ASSIST_GUID, {})
-            death_row = row_map.get(DEATH_GUID, {})
-            kad_parts = [
-                (str(kill_row.get("value_text") or "0"), _value_fill(str(kill_row.get("band") or ""))),
-                ("/", text_main),
-                (str(assist_row.get("value_text") or "0"), _value_fill(str(assist_row.get("band") or ""))),
-                ("/", text_main),
-                (str(death_row.get("value_text") or "0"), _value_fill(str(death_row.get("band") or ""))),
-            ]
-            kad_width = 92 + sum(_measure(draw, text, _font_num_display(16)) for text, _ in kad_parts)
-            draw.text((x + 48, current_y + 4), _fit_text(draw, hero_name, _font_chinese(17), player_w - 68 - kad_width), font=_font_chinese(17), fill=accent_gold)
-            kad_x = x + player_w - 16 - kad_width
-            draw.text((kad_x, current_y + 13), "消 / 助 / 亡", font=_font_chinese(13), fill=text_dim, anchor="lm")
-            kad_x += 92
-            for text, fill in kad_parts:
-                draw.text((kad_x, current_y + 4), text, font=_font_num_display(16), fill=fill)
-                kad_x += _measure(draw, text, _font_num_display(16))
-
-            play_seconds = float(stat_map.get(GAME_TIME_GUID, 0) or 0)
-            playtime_text = f"出场 {int(play_seconds // 60):02d}:{int(play_seconds % 60):02d}   ·   占比 {_format_ratio(play_seconds)}"
-            playtime_font = _font_chinese(14)
-            draw.text((x + 14, current_y + 30), _fit_text(draw, playtime_text, playtime_font, player_w - 28), font=playtime_font, fill=text_dim)
-            current_y += hero_header_h
-
+        if horizontal:
+            x += header_width + col_gap
+            width -= header_width + col_gap
+        for hero, hero_info, grid, block_h, row_map in blocks:
+            summary_w = player_w if inline_stats and grid else width
+            summary_y = current_y + ((block_h - hero_gap - hero_header_h) // 2 if inline_stats else 0)
+            _draw_hero_summary(image, draw, x, summary_y, summary_w, hero, hero_info, row_map, accent,
+                               missing=not player.get("heroList"))
+            grid_x = x + player_w + col_gap if inline_stats else x
+            grid_w = width - (grid_x - x) - 20
+            grid_y = current_y + ((block_h - hero_gap - len(grid) * step) // 2 if inline_stats else hero_header_h)
             for row_index, line in enumerate(grid):
-                row_y = current_y + row_index * stat_row_h
-                mid = row_y + stat_row_h // 2
-                for column, (row, width) in enumerate(line):
-                    row_x = x + 10 + column * (stat_cell_w + stat_gap)
-                    draw.rectangle((row_x, row_y, row_x + width, row_y + stat_row_h - 1),
-                                   fill=row_color_a if row_index % 2 == 0 else row_color_b)
-                    draw_stat_icon(draw, row_x + 5, mid, 17, _display_label(row),
-                                   hero=row.get("hero_guid"), guid=row.get("guid"))
-                    label_w = width - 38 - _measure(draw, row["value_text"], value_font)
-                    draw.text((row_x + 26, mid), _fit_text(draw, _display_label(row), label_font, max(1, label_w)),
-                              font=label_font, fill=text_dim, anchor="lm")
-                    draw.text((row_x + width - 6, mid), row["value_text"], font=value_font,
-                              fill=_value_fill(str(row["band"])), anchor="rm")
-            current_y += len(grid) * stat_row_h + hero_gap
+                row_y = grid_y + row_index * step
+                mid = row_y + (step - stat_gap) // 2
+                cell_w = (grid_w - (len(line) - 1) * stat_gap) // len(line)
+                for column, row in enumerate(line):
+                    row_x = grid_x + 10 + column * (cell_w + stat_gap)
+                    draw.rounded_rectangle((row_x, row_y, row_x + cell_w, row_y + step - stat_gap),
+                                           radius=6, fill=row_color)
+                    roomy = len(line) == 1 and step >= 46
+                    icon_size = 21 if roomy else 17
+                    label_face = _font_chinese(16) if roomy else label_font
+                    value_face = _font_num_display(20) if roomy else value_font
+                    label = _display_label(row)
+                    draw_stat_icon(draw, row_x + 8, mid, icon_size, label,
+                                   hero=row["hero_guid"], guid=row["guid"])
+                    label_w = cell_w - icon_size - 27 - _measure(draw, row["value_text"], value_face)
+                    draw.text((row_x + 13 + icon_size, mid), _fit_text(draw, label, label_face, max(1, label_w)),
+                              font=label_face, fill=text_dim, anchor="lm")
+                    draw.text((row_x + cell_w - 9, mid), row["value_text"], font=value_face,
+                              fill=_value_fill(row["band"]), anchor="rm")
+            current_y += block_h + len(grid) * extra
 
-    teammates = sorted([player for player in players if player.get("team_type") == "teammate"], key=_player_sort_key)
-    enemies = sorted([player for player in players if player.get("team_type") != "teammate"], key=_player_sort_key)
-    teammate_row_w = _team_row_width(teammates)
-    enemy_row_w = _team_row_width(enemies)
     teammate_row_h = _team_row_height(teammates)
     enemy_row_h = _team_row_height(enemies)
+    team_gap = team_row_gap if teammates and enemies else 0
+    picks, complete = select_accolades(match_data, all_player_data) if show_accolades and match_data else ([], False)
+    award_cols = 4 if image_w >= 1660 else 2
+    award_card_h = 116
+    award_rows = len(picks) // award_cols
+    awards_h = 44 + award_rows * award_card_h + (award_rows - 1) * col_gap + pad if picks else 0
+    image_h = banner_offset + pad + awards_h + teammate_row_h + team_gap + enemy_row_h + bottom_pad
+    exit_heading_h = 54
+    if leavers:
+        exit_h = _team_row_height(leavers)
+        scaled_h = max(1, round(exit_h * available_w / exit_strip_w))
+        image_h += exit_heading_h + scaled_h
 
-    image_w = max(900, pad * 2 + max(teammate_row_w, enemy_row_w, 0))
-    image_h = pad + teammate_row_h + team_row_gap + enemy_row_h + bottom_pad
     image = Image.new("RGBA", (image_w, image_h), bg_color)
+    _draw_banner(image)
     draw = ImageDraw.Draw(image, "RGBA")
 
-    current_row_y = pad
-    if teammates:
-        cursor_x = pad
-        for player in teammates:
-            _draw_player_column(player, cursor_x, current_row_y, teammate_color, teammate_row_h)
-            cursor_x += player_w + col_gap
-        current_row_y += teammate_row_h
+    current_row_y = banner_offset + pad
+    if picks:
+        _draw_accolades(image, draw, picks, complete, config, pad, current_row_y, award_cols, award_card_h, col_gap)
+        current_row_y += awards_h
+    for team, row_h in ((teammates, teammate_row_h), (enemies, enemy_row_h)):
+        for i, player in enumerate(team):
+            _draw_player_column(image, draw, player, pad + i * (player_w + col_gap), current_row_y, row_h)
+        current_row_y += row_h
+        if team is teammates and team_gap:
+            separator_y = current_row_y + team_gap // 2
+            draw.line((pad, separator_y, image_w - pad, separator_y), fill="#33455C", width=1)
+            current_row_y += team_gap
 
-    if teammates and enemies:
-        separator_y = current_row_y + team_row_gap // 2
-        draw.line((pad, separator_y, image_w - pad, separator_y), fill=(95, 100, 120, 255), width=2)
-        current_row_y += team_row_gap
+    if leavers:
+        label = f"离开比赛  ·  {len(leavers)} 人"
+        label_face = _font_chinese(18)
+        cy = current_row_y + exit_heading_h // 2
+        draw.text((pad, cy), label, font=label_face, fill=text_dim, anchor="lm")
+        draw.line((pad + _text_width(draw, label, label_face) + 16, cy, image_w - pad, cy), fill="#33455C")
+        strip = Image.new("RGBA", (exit_strip_w, exit_h), bg_color)
+        strip_draw = ImageDraw.Draw(strip, "RGBA")
+        for i, player in enumerate(leavers):
+            left = i * (exit_strip_w + col_gap) // len(leavers)
+            right = (i + 1) * (exit_strip_w + col_gap) // len(leavers) - col_gap
+            _draw_player_column(strip, strip_draw, player, left, 0, exit_h, right - left)
+        if exit_strip_w != available_w:
+            strip = strip.resize((available_w, scaled_h), Image.Resampling.LANCZOS)
+        image.paste(strip, (pad, current_row_y + exit_heading_h))
 
-    if enemies:
-        cursor_x = pad
-        for player in enemies:
-            _draw_player_column(player, cursor_x, current_row_y, enemy_color, enemy_row_h)
-            cursor_x += player_w + col_gap
-
-    _draw_legend(draw, pad, image_h - bottom_pad + 12, _font_chinese(12))
+    _draw_legend(draw, pad, image_h - bottom_pad + 15, _font_chinese(15))
     return _pil_to_rendered(image)
 
 
@@ -1362,14 +1622,8 @@ def _render_all_players_waterfall_readable(
     return _pil_to_rendered(image)
 
 
-def _match_stat(player: dict[str, Any], key: str) -> Any:
-    value = player.get(key)
-    if key == "finalHit" and value in (None, ""):
-        return player.get("finalBlows")
-    return value
-
-
 def calculate_match_scores(match_data: dict[str, Any]) -> dict[str, int]:
+    match_data = active_match(match_data)
     try:
         team = match_data.get("teammateList", [])
         enemy = match_data.get("enemyList", [])
@@ -1428,18 +1682,21 @@ def calculate_match_scores(match_data: dict[str, Any]) -> dict[str, int]:
 
 
 def generate_match_summary_text(match_data: dict[str, Any], target_player_id: str) -> str:
+    match_data = active_match(match_data)
     config = _load_ow_config()
     map_info = _find_map(config, match_data.get("mapGuid"))
     map_name = map_info.get("name") or "未知地图"
     map_mode = map_info.get("mode") or "未知模式"
-    result_text = {"1": "胜利", "0": "平局", "-1": "失败"}.get(str(match_data.get("matchRet")), "未知")
-    score = " : ".join(str(match_data[k]) if match_data.get(k) is not None else "未知" for k in ("teamScore", "opponentScore"))
+    result_text = {1: "胜利", 0: "平局", -1: "失败"}.get(result_code(match_data), "未知")
+    score = verified_score(match_data)
+    if score:
+        result_text += f"（比分：{score[0]} : {score[1]}）"
     game_time_sec = int(match_data.get("gameTimeSec") or 0)
     duration = f"{game_time_sec // 60:02d}:{game_time_sec % 60:02d}" if game_time_sec > 0 else "未知"
     lines = [
         "[对局概览]",
         f"地图：{map_name}（{map_mode}）",
-        f"结果：{result_text}（比分：{score}）",
+        f"结果：{result_text}",
         f"时长：{duration}",
         f"焦点玩家：{target_player_id}",
         "",
@@ -1471,7 +1728,7 @@ def generate_match_summary_text(match_data: dict[str, Any], target_player_id: st
 
 def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], target_player_id: str) -> str:
     config = _load_ow_config()
-    lines = ["[全员英雄详细]", "以下数据来自各玩家公开的同场对局详细。", ""]
+    lines = ["[可用的分英雄明细，按使用时长排序，未列出的明细未知]", ""]
     for player in all_player_details:
         team_tag = "[队友]" if player.get("team_type") == "teammate" else "[对手]"
         player_name = str(player.get("name") or "未知玩家")
@@ -1479,136 +1736,82 @@ def generate_detailed_stats_text(all_player_details: Sequence[dict[str, Any]], t
         if player_name == target_player_id:
             label += "（焦点）"
         lines.append(label)
-        hero_list = list(player.get("heroList") or [])
+        hero_list = [h for h in player.get("heroList") or [] if isinstance(h, dict)]
         if not hero_list:
             lines.append("（没有英雄详细）")
             lines.append("")
             continue
-        for hero in hero_list:
+        def played_seconds(h):
+            try:
+                value = float((h.get("statMap") or {}).get(GAME_TIME_GUID) or h.get("userTimeSec") or 0)
+                return value if math.isfinite(value) and value > 0 else 0
+            except (TypeError, ValueError):
+                return 0
+
+        for hero in sorted(hero_list, key=played_seconds, reverse=True):
             hero_info = _find_hero(config, hero.get("heroGuid") or hero.get("heroId"))
-            hero_name = hero_info.get("name") or f"未知英雄（{hero.get('heroGuid') or hero.get('heroId')}）"
+            hero_name = hero_info.get("name") or "未知英雄"
             role = _role_label({}, hero_info) or "未知"
-            seconds = (hero.get("statMap") or {}).get(GAME_TIME_GUID)
-            duration = f"{seconds}秒" if seconds not in (None, "") else "未知"
+            seconds = played_seconds(hero)
+            duration = f"{seconds:.0f}秒" if seconds else "未知"
             lines.append(f"- 英雄：{hero_name}（{role}，使用时长：{duration}）")
             for row in _hero_stat_rows(config, hero, rank_info=player.get("rankInfo") or {}):
                 if row["guid"] == GAME_TIME_GUID:
                     continue
-                ratio = row.get("avg_ratio")
+                label_text = _display_label(row)
+                if not label_text or label_text in {"未知数据", "英雄获胜", "英雄比赛场次"}:
+                    continue
+                ratio = row.get("avg_ratio") if seconds >= 30 else None
                 suffix = f"（同口径参考均值的{ratio:.0%}）" if ratio is not None else ""
-                lines.append(f"  * {row['label']}：{row['value_text']}{suffix}")
+                lines.append(f"  * {label_text}：{row['value_text']}{suffix}")
             lines.append("")
         lines.append("")
     return "\n".join(lines)
 
 
-def performance_score(player: dict[str, Any], time_coef: float) -> int:
-    total_damage = float(player.get("heroDamage", 0) or 0)
-    total_healing = float(player.get("cure", 0) or 0)
-    total_blocked = float(player.get("resistDamage", 0) or 0)
-    total_kill = float(player.get("kill", 0) or 0)
-    total_final_blows = float(_match_stat(player, "finalHit") or 0)
-    total_solo_kills = float(player.get("soloKills", 0) or 0)
-    total_assist = float(player.get("assist", 0) or 0)
-    total_healing_taken = float(player.get("healingTaken", 0) or 0)
-    total_damage_taken = float(player.get("damageTaken", 0) or 0)
-    total_death = float(player.get("death", 0) or 0)
-
-    score = (
-        (total_damage + total_healing + (total_blocked * 0.05))
-        + (total_kill * 200.0)
-        + (total_final_blows * 300.0)
-        + (total_solo_kills * 300.0)
-        + (total_assist * 50.0)
-        + (total_healing_taken * -0.3)
-        + (total_damage_taken * 0.3)
-        - (total_death * 200.0)
-    ) / time_coef
-    return int(round(score))
-
-
-def _lobby_grades(match_data, config):
-    """Apply today's summary comparison to each participant, from their team's perspective."""
-    roles = {"tank": "Tank", "dps": "Damage", "damage": "Damage", "offense": "Damage",
-             "healer": "Support", "support": "Support"}
-    seconds = float(match_data.get("gameTimeSec") or 0)
-    result = int(match_data.get("matchRet") or 0)
-    lobby = []
-    for side, outcome in (("teammateList", result), ("enemyList", -result)):
-        for player in match_data.get(side) or []:
-            hero = _resolve_player_hero(config, player)
-            role = roles.get(str(hero.get("roleType") or "").lower())
-            lobby.append((player, outcome, {"role": role, "rates": match_awards.rates(player, seconds)}))
-
-    grades = {}
-    for player, outcome, record in lobby:
-        main = max((h for h in player.get("heroList") or [] if isinstance(h, dict)),
-                   key=lambda h: float(h.get("userTimeSec") or 0), default={})
-        role = record["role"]
-        if float(main.get("userTimeSec") or 0) > 0:
-            primary = _resolve_player_hero(config, main)
-            role = roles.get(str(primary.get("roleType") or "").lower(), role)
-        peers = [ref for other, _, ref in lobby if ref["role"] == role and other is not player
-                 and (player.get("bnetId") is None or str(other.get("bnetId")) != str(player["bnetId"]))]
-        comparison = match_awards.compare(dict(record, role=role), peers, 1, lobby=True)
-        score = match_awards.performance_with_result(comparison[0], outcome) if comparison else None
-        grades[id(player)] = match_awards.grade(score)
-    return grades
+def match_performance(match_data, config):
+    return score_match(match_data, lambda p: _resolve_player_hero(config, p).get("roleType"))
 
 
 def build_carry_index_data(match_data: dict[str, Any]) -> list[dict[str, Any]]:
     config = _load_ow_config()
-    game_time = float(match_data.get("gameTimeSec") or 600 or 600)
-    time_coef = max(1.0, game_time) / 600.0
-    grades = _lobby_grades(match_data, config)
+    performance = match_performance(match_data, config)
+    match_data = active_match(match_data)
     carry_index_data: list[dict[str, Any]] = []
 
     for team_label, player_list in (("teammate", match_data.get("teammateList", [])), ("enemy", match_data.get("enemyList", []))):
         for player in player_list or []:
-            score = performance_score(player, time_coef)
+            score = performance.by_player.get(id(player))
             hero_info = _resolve_player_hero(config, player)
-            hero_icon = _load_icon_rgba(_hero_icon_url(hero_info, player), size=(24, 24))
+            hero_icon = _match_hero_art(hero_info, player, 56)
             carry_index_data.append(
                 {
                     "name": (str(player.get("name") or "").split("#", 1)[0].strip()
                              or str(player.get("bnetId") or "未知")),
                     "team": team_label,
                     "player_id": str(player.get("name") or player.get("bnetId") or "").strip(),
-                    "grade": grades[id(player)],
+                    "grade": performance.grade_for(player),
+                    "effort": id(player) in performance.effort,
                     "score": score,
+                    "provisional": performance.provisional,
+                    "hero_name": hero_info.get("name") or "—",
                     "icon": hero_icon,
                     "risk_status": player.get("riskStatus") or player.get("risk_status"),
                 }
             )
 
-    carry_index_data.sort(key=lambda item: int(item.get("score", 0)), reverse=True)
+    carry_index_data.sort(key=lambda item: item["score"] if item["score"] is not None else -1, reverse=True)
     return carry_index_data
 
 
 EMPTY_SECTION_TEXT = {"", "无", "暂无", "none", "null", "n/a", "-"}
-TONE_COLORS = {
-    "good": (39, 174, 96, 255),
-    "bad": (235, 87, 87, 255),
-    "even": (104, 113, 128, 255),
-}
-
-
-def _comparison_tone(text: str) -> str:
-    if any(word in text for word in ("持平", "均势", "五五", "相当", "接近", "差不多")):
-        return "even"
-    if any(word in text for word in ("对方", "敌方", "落后", "劣势", "被压", "吃亏", "下风", "被打穿")):
-        return "bad"
-    if any(word in text for word in ("我方", "领先", "优势", "压制", "上风", "更强", "碾压")):
-        return "good"
-    return "even"
-
-
 _TEAM_COLUMNS = (("消灭", "kill"), ("伤害", "heroDamage"), ("治疗", "cure"),
                  ("助攻", "assist"), ("死亡", "death"))
 
 
 def match_team_averages(match_data):
-    """Keep all participants, including backfills, independent of simulated slots."""
+    """Keep active players, including backfills, independent of simulated slots."""
+    match_data = active_match(match_data)
     rows = []
     for side in ("teammateList", "enemyList"):
         players = match_data.get(side) or []
@@ -1633,31 +1836,42 @@ def render_analysis_report(
     map_icon_img: Any = None,
     match_result: Optional[str] = None,
     footer_source: Optional[str] = None,
+    player_name: str = "",
+    player_card: dict[str, Any] | None = None,
+    bnet_id: Any = None,
+    map_guid: Any = None,
 ) -> RenderedImage:
     from PIL import Image, ImageDraw
 
-    width = 800
-    padding = 40
-    line_spacing = 15
-    text_size = 22
-    line_h = 22 + line_spacing
-    text_x = padding + 20
-    text_w = width - padding * 2 - 20
-    font_title = _font_chinese(40)
-    font_sub = _font_chinese(26)
-    font_text = _font_chinese(text_size)
-    font_score = _font_chinese(28)
-    font_risk = _font_chinese(11)
-    body_color = (220, 225, 230, 255)
-    muted_color = (156, 166, 182, 255)
-    accent_color = (249, 158, 26, 255)
-    highlight_color = (255, 214, 140, 255)
+    width, padding, inset = 1140, 28, 24
+    text_x = padding + inset
+    right = width - text_x
+    text_w = right - text_x
+    text_size, line_h = 22, 34
+    font_risk = _font_chinese(12)
+    background, panel, tile = "#121923", "#202D40", "#2B3A50"
+    body_color, muted_color = "#EBF3FF", "#B1C4DC"
+    accent_color, highlight_color = "#91DEFF", "#FFCF78"
+    ally, enemy = "#68DEC9", "#FF9199"
+    score_colors = {"S": "#FFD469", "A": "#D0A2FF", "B": "#81BDFF", "C": ally, "D": "#C1CADD"}
+    config = _load_ow_config()
+    match = match_data or {}
+    has_ai = json_data.get("has_ai", True)
+    focus_id = str(json_data.get("player_id") or player_name or "").strip()
+    ranks = personal_ranks(match, focus_id, bnet_id)
+    carry = json_data.get("carry_index_data") or []
+    focus_rank = next((i for i, p in enumerate(carry, 1) if p.get("player_id") == focus_id), 0)
+    focus = carry[focus_rank - 1] if focus_rank else {}
+    grade = str(json_data.get("score") or focus.get("grade") or "—").strip().upper()
+    grade_color = score_colors.get(grade, muted_color)
+    attributes = json_data.get("attribute_scores") or {}
+    lineup = json_data.get("lineup")
+    actual = match_team_averages(match) if match.get("teammateList") or match.get("enemyList") else None
+    temp_draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
-    temp = Image.new("RGB", (1, 1))
-    temp_draw = ImageDraw.Draw(temp)
-
-    def measure(text: Any, font: Any) -> int:
-        return _measure(temp_draw, text, font)
+    def clean(value: Any) -> str:
+        text = str(value or "").strip()
+        return "" if text.lower() in EMPTY_SECTION_TEXT else text
 
     def text_width(text: Any) -> int:
         return _mixed_width(temp_draw, text, text_size)
@@ -1686,7 +1900,8 @@ def render_analysis_report(
             for index, segment in enumerate(str(text or "").split("\n")):
                 if index:
                     flush()
-                for token in re.findall(r"[A-Za-z0-9_'%.+-]+|.", segment):
+                # Keep closing punctuation with its preceding word on narrow review rows.
+                for token in re.findall(r"(?:[A-Za-z0-9_'%.+-]+|.)[，。！？；、）】]*", segment):
                     token_w = text_width(token)
                     if used + token_w <= max_w:
                         push(token, color)
@@ -1710,369 +1925,390 @@ def render_analysis_report(
             y += line_h
         return y
 
-    has_ai = json_data.get("has_ai", True)
-    lineup = json_data.get("lineup")
-    actual = match_team_averages(match_data) if match_data else None
-    red_black = json_data.get("red_black_list") or {}
-    if not isinstance(red_black, (dict, str)):
-        red_black = {}
-    sections: list[dict[str, Any]] = [
-        {"type": "score", "title": "焦点玩家", "id": json_data.get("player_id", "未知"), "score": json_data.get("score", "N/A")},
-        {"type": "text", "title": "一句话总结", "segments": [(json_data.get("general_summary", ""), body_color)]},
-        {"type": "text", "title": "胜负关键", "segments": [("胜负手：", muted_color), (json_data.get("key_to_win_loss", ""), highlight_color)]},
-        {"type": "red_black", "title": "关键数据红黑榜", "data": red_black},
-        {"type": "text", "title": "最终局势", "segments": [(json_data.get("summary", ""), body_color)]},
-        {"type": "carry_index", "title": "全场表现评分", "data": json_data.get("carry_index_data", [])},
-        {"type": "attributes", "title": "团队属性与综合评价", "attr": json_data.get("attribute_scores", {}), "evaluation": json_data.get("evaluation", "")},
-        {"type": "text", "title": "EXTRA", "segments": [(json_data.get("extra", ""), body_color)]},
-    ]
-    if not has_ai:
-        sections = [item for item in sections if item["type"] in ("carry_index", "attributes")]
-        sections[-1]["title"] = "团队属性"
-    if lineup or actual:
-        sections.append({"type": "lineup", "title": "阵容评价"})
-        if lineup:
-            sections.append({"type": "swaps", "title": "我方更换建议"})
-    elif "lineup" in json_data:
-        sections.append({"type": "text", "title": "阵容评价",
-                         "segments": [("韩国 Nexon 守望先锋官网暂无可用的本场阵容数据。", muted_color)]})
-    # Sections the model left empty only add a heading over "无"; skip them.
-    sections = [
-        section for section in sections
-        if section["type"] != "text" or str(section["segments"][-1][0] or "").strip().lower() not in EMPTY_SECTION_TEXT
-    ]
+    summary = clean(json_data.get("general_summary")) if has_ai else ""
+    key_point = clean(json_data.get("key_to_win_loss")) if has_ai else ""
+    overview = clean(json_data.get("summary")) if has_ai else ""
+    red_black = json_data.get("red_black_list") if has_ai else None
+    review = red_black if isinstance(red_black, dict) else {}
+    highlight = clean(red_black if isinstance(red_black, str) else review.get("mvp_or_potg"))
+    roles = review.get("role_comparison") or []
+    roles = [clean(t) for t in (roles if isinstance(roles, list) else [roles]) if clean(t)]
+    outstanding = clean(review.get("outstanding_performance"))
+    evaluation = clean(json_data.get("evaluation")) if has_ai else ""
+    extra = clean(json_data.get("extra")) if has_ai else ""
 
-    score_colors = {
-        "S": (255, 215, 0, 255),
-        "A": (186, 85, 211, 255),
-        "B": (65, 105, 225, 255),
-        "C": (46, 139, 87, 255),
-        "D": (128, 128, 128, 255),
-    }
+    def heading(label: str, y: int, x: int = text_x) -> None:
+        draw.polygon([(x, y + 26), (x + 6, y + 1), (x + 13, y + 1), (x + 7, y + 26)], fill=accent_color)
+        draw.text((x + 23, y + 14), label, font=_font_chinese(26), anchor="lm", fill="white")
 
-    def draw_title(section: dict[str, Any], y: int, dry: bool) -> int:
+    def note(label, value, y, dry, color=accent_color, x=text_x):
+        if not value:
+            return y
+        return draw_rich([(label + "  ", color), (value, body_color)], y, dry, x=x, max_w=right - x) + 6
+
+    def draw_focus(y, dry):
+        start = y
+        x = text_x + 154
         if not dry:
-            draw.rectangle((padding, y + 3, padding + 5, y + 29), fill=accent_color)
-            draw.text((padding + 18, y), section["title"], font=font_sub, fill=accent_color)
-            if section["type"] == "carry_index":
-                hint = "字母为同职责评级，按表现分排序"
-                _draw_mixed(draw, (width - padding - _mixed_width(draw, hint, 16), y + 7), hint, 16, muted_color)
-        return y + 45
+            heading("本场表现", y + 3, x)
+            icons = list(target_hero_images or ())[:6]
+            for i, icon in enumerate(icons):
+                image.alpha_composite(icon, (right - (len(icons) - i) * 58 - 3, y - 15))
+        y += 55
+        if summary:
+            # Keep the interpretation together if only its last few characters would wrap.
+            first, stop, rest = summary.partition("。")
+            summary_text = summary
+            if (stop and rest and text_width(summary) > right - x
+                    and max(text_width(first + stop), text_width(rest)) <= right - x):
+                summary_text = first + stop + "\n" + rest
+            y = draw_rich([(summary_text, body_color)], y, dry, x=x, max_w=right - x) + 6
+        elif not key_point:
+            if focus.get("score") is not None:
+                rated = sum(row.get("score") is not None for row in carry)
+                stats = f"对位分  {score_text(focus['score'])}     全场排名  {focus_rank} / {rated}"
+                y = draw_rich([(stats, body_color)], y, dry, x=x, max_w=right - x)
+            if not has_ai:
+                y = draw_rich([("本场未生成 AI 点评，以下评分来自对局统计。", muted_color)],
+                              y, dry, x=x, max_w=right - x)
+        y = note("胜负关键", key_point, y, dry, highlight_color, x)
+        end = max(start + 116, y - 6)
+        if not dry:
+            center = (start + end) // 2
+            left = text_x + 61
+            draw.line((x - 24, start, x - 24, end), fill="#41536B", width=2)
+            draw.text((left, center - 12), grade if grade in score_colors else "—",
+                      font=_font_en_oblique(96) if grade in score_colors else _font_chinese(44),
+                      anchor="mm", fill=grade_color)
+            draw.text((left, center + 40), "尽力局" if focus.get("effort") else "对位评级",
+                      font=_font_chinese(17), anchor="mm", fill=highlight_color if focus.get("effort") else muted_color)
+        return end
 
-    def draw_score(section: dict[str, Any], y: int, dry: bool) -> int:
+    def draw_highlights(y, dry):
+        y = note("关键表现", highlight, y, dry, highlight_color)
+        for item in roles:
+            parts = re.match(r"^([^：:]{1,6})[：:]\s*(.+)$", item, re.S)
+            if not parts:
+                y = draw_rich([(item, body_color)], y, dry) + 8
+                continue
+            label, detail = parts.groups()
+            role = next((role for name, role in (("坦克", "tank"), ("重装", "tank"), ("输出", "dps"),
+                         ("辅助", "healer"), ("支援", "healer")) if name in label), None)
+            tone = {"tank": accent_color, "dps": "#FFAF8C", "healer": ally}.get(role, body_color)
+            chip_w = max(108, _mixed_width(temp_draw, label, 18) + 46)
+            if not dry:
+                draw.rounded_rectangle((text_x, y - 4, text_x + chip_w, y + 28), radius=6, fill=tile)
+                icon = _load_role_icon_asset(role, size=(18, 18)) if role else None
+                if icon is not None:
+                    image.alpha_composite(icon, (text_x + 9, y + 3))
+                _draw_mixed(draw, (text_x + (34 if icon else 12), y + 2), label, 18, tone)
+            x = text_x + chip_w + 16
+            y = draw_rich([(detail, body_color)], y, dry, x=x, max_w=right - x) + 10
+        y = note("个人亮点", outstanding, y, dry)
+        y = note("最终局势", overview, y, dry)
+        return y - 6
+
+    def draw_ranks(y, dry):
+        gap, cell_h = 10, 94
+        bottom = y + 3 * cell_h + 2 * gap
         if dry:
-            return y + 35
-        score_text = str(section["score"]).upper().strip()
-        score_color = score_colors.get(score_text[:1] if score_text else "", (255, 255, 255, 255))
-        id_prefix = "ID："
-        id_text = str(section["id"])
-        prefix_width = text_width(id_prefix)
-        badge_width, _, _ = measure_risk_status_badge(
-            draw, risk_status, font=font_risk, compact=True, padding_x=6, padding_y=3, max_width=118,
-        )
-        icon_left = width - padding - len(target_hero_images or ()) * 45
-        score_label_width = measure("评分：", font_text)
-        pill_w = max(52, int(draw.textlength(score_text, font=font_score)) + 26)
-        reserved_right = score_label_width + pill_w + 28
-        available_id_width = max(
-            60,
-            icon_left - 12 - text_x - prefix_width - reserved_right - (badge_width + 12 if badge_width else 12),
-        )
-        rendered_id = _fit_text(draw, id_text, font_text, available_id_width)
-        _draw_mixed(draw, (text_x, y), id_prefix, text_size, body_color)
-        cursor_x = text_x + prefix_width
-        cursor_x += _draw_mixed(draw, (cursor_x, y), rendered_id, text_size, body_color)
-        if badge_width:
-            drawn_width, _ = draw_risk_status_badge(
-                draw, cursor_x + 7, y - 2, risk_status, font=font_risk, compact=True, padding_x=6, padding_y=3, max_width=118,
-            )
-            cursor_x += drawn_width + 14
-        else:
-            cursor_x += 12
-        draw.text((cursor_x, y), "评分：", font=font_text, fill=body_color)
-        pill_x = cursor_x + score_label_width
-        center_y = y + 11
-        draw.rounded_rectangle((pill_x, center_y - 18, pill_x + pill_w, center_y + 18), radius=10, fill=score_color)
-        luminance = 0.299 * score_color[0] + 0.587 * score_color[1] + 0.114 * score_color[2]
-        draw.text((pill_x + pill_w // 2, center_y + 1), score_text, font=font_score,
-                  fill=(28, 24, 18, 255) if luminance > 160 else (255, 255, 255, 255), anchor="mm")
-        if target_hero_images:
-            icon_x = icon_left
-            for icon in target_hero_images:
-                image.paste(icon, (int(icon_x), int(y - 8)), icon)
-                icon_x += 45
-        return y + 35
-
-    def draw_red_black(section: dict[str, Any], y: int, dry: bool) -> int:
-        data = section["data"]
-        if isinstance(data, str):
-            return draw_rich([(data, body_color)], y, dry) + 15
-        y = draw_rich([("MVP / 背锅位：", muted_color), (data.get("mvp_or_potg", ""), highlight_color)], y, dry)
-        y = draw_rich([("三路对比：", muted_color)], y, dry)
-        role_comparison = data.get("role_comparison", [])
-        if not isinstance(role_comparison, list):
-            y = draw_rich([(f"  {role_comparison}", body_color)], y, dry)
-            role_comparison = []
-        for item in role_comparison:
-            item = str(item or "").strip()
-            match = re.match(r"([^：:]{1,6})[：:]\s*(.*)$", item, re.S)
-            tone = TONE_COLORS[_comparison_tone(match.group(2) if match else item)]
-            if match:
-                label, rest = match.group(1).strip(), match.group(2)
-                chip_w = text_width(label) + 20
-                chip_x = text_x + 20
-                if not dry:
-                    draw.rounded_rectangle((chip_x, y - 3, chip_x + chip_w, y + 27), radius=8, fill=tone)
-                    _draw_mixed(draw, (chip_x + 10, y + 1), label, text_size, (255, 255, 255, 255))
-                rest_x = chip_x + chip_w + 12
-                y = draw_rich([(rest, body_color)], y, dry, x=rest_x, max_w=text_x + text_w - rest_x)
+            return bottom
+        face, small = _font_chinese(19), _font_chinese(16)
+        for index, stat in enumerate(ranks):
+            row, col = divmod(index, 3)
+            left = text_x + (text_w + gap) * col // 3
+            end = text_x + (text_w + gap) * (col + 1) // 3 - gap
+            top = y + row * (cell_h + gap)
+            draw.rounded_rectangle((left, top, end, top + cell_h), radius=8, fill=tile)
+            cx, cy = left + 26, top + 25
+            if stat.key == "death":
+                draw.ellipse((cx - 10, cy - 10, cx + 10, cy + 10), outline=muted_color, width=2)
+                for sign in (-1, 1):
+                    draw.line((cx - 4, cy - sign * 4, cx + 4, cy + sign * 4), fill=muted_color, width=2)
+            elif stat.key == "damageTaken":
+                for dx in (-8, 1):
+                    draw.line([(cx + dx, cy - 8), (cx + dx + 7, cy), (cx + dx, cy + 8)],
+                              fill=muted_color, width=3)
             else:
-                if not dry:
-                    draw.ellipse((text_x + 24, y + 7, text_x + 34, y + 17), fill=tone)
-                y = draw_rich([(item, body_color)], y, dry, x=text_x + 46, max_w=text_w - 46)
-        outstanding = data.get("outstanding_performance", "")
-        if outstanding:
-            y = draw_rich([("亮点补充：", muted_color), (outstanding, body_color)], y, dry)
-        return y + 15
+                icon = "自我治疗量" if stat.key == "healingTaken" else stat.label
+                guid = FINAL_HIT_GUID if stat.key == "finalHit" else ""
+                draw_stat_icon(draw, cx - 11, cy, 22, icon, guid=guid, fill=muted_color)
+            label = stat.label + " ↓" if stat.key == "death" else stat.label
+            draw.text((left + 45, cy), label, font=face, fill=body_color, anchor="lm")
+            if stat.key == "healingTaken":
+                share = f"{stat.team_share:.1%}" if stat.team_share is not None else "—"
+                share_face = _font_num_display(19) if stat.team_share is not None else face
+                draw.text((end - 16, cy), share, font=share_face, fill=ally, anchor="rm")
+                share_x = end - 24 - _text_width(draw, share, share_face)
+                draw.text((share_x, cy), "占本队", font=small, fill=muted_color, anchor="rm")
 
-    def draw_carry(section: dict[str, Any], y: int, dry: bool) -> int:
-        carry_data = section["data"]
-        if not carry_data:
-            if not dry:
-                draw.text((text_x, y), "暂无数据", font=font_text, fill=body_color)
-            return y + 35 + 15
+            value_x, mid = left + 16, top + 64
+            if stat.value is None or stat.rank is None:
+                draw.text((value_x, mid), "—", font=face, fill=muted_color, anchor="lm")
+                draw.text((end - 16, mid), "数据不足", font=small, fill=muted_color, anchor="rm")
+                continue
+            if stat.key == "damageTaken":
+                draw.text((value_x, mid), "承伤↓", font=small, fill=muted_color, anchor="lm")
+                value_x += _text_width(draw, "承伤↓", small) + 6
+            value = f"{stat.value:,.0f}"
+            value_face = _font_num_display(29 if len(value) <= 7 else 23)
+            draw.text((value_x, mid), value, font=value_face, fill=body_color, anchor="lm")
+
+            rank_tone = highlight_color if stat.rank == 1 else accent_color if stat.rank <= 3 else body_color
+            rank_face = _font_en_oblique(48)
+            suffix = f"/ {stat.total}"
+            count_face = _font_num_display(18)
+            draw.text((end - 15, mid), "名", font=small, fill=muted_color, anchor="rm")
+            draw.text((end - 37, mid), suffix, font=count_face, fill=muted_color, anchor="rm")
+            rank_x = end - 45 - _text_width(draw, suffix, count_face)
+            draw.text((rank_x, mid - 7), str(stat.rank), font=rank_face, fill=rank_tone, anchor="rm")
+            rank_x -= _text_width(draw, str(stat.rank), rank_face) + 6
+            draw.text((rank_x, mid), "并列第" if stat.tied else "第", font=small, fill=muted_color, anchor="rm")
+
+        return bottom
+
+    def draw_carry(y, dry):
+        row_h = 56
         if dry:
-            return y + len(carry_data) * 35 + 15
-        max_score = max(1, max(abs(int(item.get("score", 0))) for item in carry_data))
-        rank_font = _font_num_display(15)
-        value_font = _font_num_display(16)
-        grade_font = _font_chinese(20)
-        grade_colors = {k: tuple(int(c * .65 + 255 * .35) for c in rgb[:3]) for k, rgb in score_colors.items()}
-        for rank, item in enumerate(carry_data, 1):
-            row_color = (43, 47, 52) if rank % 2 else (13, 16, 19)
-            draw.rectangle((padding - 8, y - 5, width - padding + 8, y + 29), fill=row_color)
-            name_x = padding + 60
-            item_badge_width, _, _ = measure_risk_status_badge(
-                draw, item.get("risk_status"), font=font_risk, compact=True, padding_x=5, padding_y=2, max_width=80,
-            )
-            name_width_limit = max(38, 168 - (item_badge_width + 7 if item_badge_width else 0))
-            item_name = str(item.get("name", ""))
-            name_size = text_size
-            while name_size > 16 and _mixed_width(draw, item_name, name_size) > name_width_limit:
-                name_size -= 1
-            if _mixed_width(draw, item_name, name_size) > name_width_limit:
-                while item_name and _mixed_width(draw, item_name + "...", name_size) > name_width_limit:
-                    item_name = item_name[:-1]
-                item_name += "..."
-            draw.text((padding + 12, y + 13), str(rank), font=rank_font,
-                      fill=accent_color if rank <= 3 else muted_color, anchor="rm")
-            name_w = _draw_mixed(draw, (name_x, y + (text_size - name_size) // 2), item_name, name_size, body_color)
-            if item_badge_width:
-                draw_risk_status_badge(
-                    draw, name_x + name_w + 5, y + 1, item.get("risk_status"), font=font_risk,
-                    compact=True, padding_x=5, padding_y=2, max_width=80,
-                )
+            return y + len(carry) * row_h
+        values = [float(item.get("score") or 0) for item in carry]
+        low, high = min(0, min(values)), max(0, max(values))
+        show_effort = any(item.get("effort") for item in carry)
+        bar_x, bar_end = text_x + 530, right - (179 if show_effort else 116)
+
+        def scale(value):
+            return bar_x + round((value - low) * (bar_end - bar_x) / max(1, high - low))
+
+        for index, (item, value) in enumerate(zip(carry, values)):
+            mid = y + row_h // 2
+            color = ally if item.get("team") == "teammate" else enemy
+            selected = index + 1 == focus_rank
+            fill = "#344E67" if selected else (tile if index % 2 == 0 else "#253449")
+            draw.rounded_rectangle((text_x, y + 1, right, y + row_h - 2), radius=6, fill=fill)
+            draw.rectangle((text_x, y + 5, text_x + 3, y + row_h - 6), fill=color)
+            draw.text((text_x + 28, mid), str(index + 1) if item.get("score") is not None else "–", font=_font_en_oblique(30),
+                      fill=highlight_color if index < 3 else muted_color, anchor="mm")
             if item.get("icon") is not None:
-                image.paste(item["icon"], (padding + 20, y + 2), item["icon"])
-            score_val = int(item.get("score", 0))
-            grade = item.get("grade", "—")
-            draw.text((padding + 248, y + 12), grade, font=grade_font,
-                      fill=grade_colors.get(grade, muted_color), anchor="mm")
-            bar_x = padding + 270
-            bar_y = y + 4
-            bar_w = 350
-            draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + 16], radius=8, fill=(64, 70, 77))
-            fill_w = int(bar_w * abs(score_val) / max_score)
-            if fill_w > 0:
-                fill_color = (135, 206, 250, 255) if item.get("team") == "teammate" else (255, 99, 71, 255)
-                draw.rounded_rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], radius=min(8, fill_w // 2), fill=fill_color)
-            # One right-aligned column, so the numbers no longer chase the bar ends.
-            draw.text((width - padding, bar_y + 8), str(score_val), font=value_font, fill=body_color, anchor="rm")
-            y += 35
-        return y + 15
+                icon = item["icon"]
+                image.alpha_composite(icon, (text_x + 76 - icon.width // 2, mid - icon.height // 2))
+            name_x = text_x + 112
+            badge_w, _, _ = measure_risk_status_badge(
+                draw, item.get("risk_status"), font=font_risk, compact=True, padding_x=5, padding_y=2, max_width=98,
+            )
+            available = 220 - (badge_w + 8 if badge_w else 0) - (48 if selected else 0)
+            name = str(item.get("name") or "未知玩家")
+            face = _font_en_oblique(30) if name.isascii() else _font_chinese(21)
+            name = _fit_text(draw, name, face, available)
+            draw.text((name_x, mid), name, anchor="lm", font=face, fill="white")
+            cursor = name_x + _text_width(draw, name, face) + 8
+            if selected and name != "本人":
+                draw.text((cursor, mid), "焦点", font=_font_chinese(16), fill=accent_color, anchor="lm")
+                cursor += 44
+            if badge_w:
+                draw_risk_status_badge(draw, cursor, mid - 10, item.get("risk_status"), font=font_risk,
+                                       compact=True, padding_x=5, padding_y=2, max_width=98)
+            hero_name = str(item.get("hero_name") or "")
+            draw.text((text_x + 345, mid), _fit_text(draw, hero_name, _font_chinese(18), 119),
+                      anchor="lm", font=_font_chinese(18), fill=muted_color)
+            letter = item.get("grade") or "—"
+            draw.text((text_x + 489, mid), letter, anchor="mm", fill=score_colors.get(letter, muted_color),
+                      font=_font_en_oblique(34) if letter in score_colors else _font_chinese(19))
+            draw.rounded_rectangle((bar_x, mid - 5, bar_end, mid + 5), radius=5, fill="#162233")
+            a, b = sorted((scale(0), scale(value)))
+            if b > a:
+                draw.rounded_rectangle((a, mid - 5, b, mid + 5), radius=min(5, (b-a)//2), fill=color)
+            if low < 0:
+                draw.line((scale(0), mid - 9, scale(0), mid + 9), fill=muted_color)
+            if item.get("effort"):
+                draw.rounded_rectangle((right - 160, mid - 14, right - 92, mid + 14), radius=6, fill="#5B4627")
+                draw.text((right - 126, mid), "尽力局", font=_font_chinese(17), anchor="mm", fill=highlight_color)
+            draw.text((right - 14, mid), score_text(item.get("score")), font=_font_num_display(20), anchor="rm", fill=body_color)
+            y += row_h
+        return y
 
-    def draw_attributes(section: dict[str, Any], y: int, dry: bool) -> int:
-        attributes = section["attr"]
-        items = [
-            ("抗压", attributes.get("anti_pressure", 0)),
-            ("团队", attributes.get("teamwork", 0)),
-            ("进攻", attributes.get("aggressiveness", 0)),
-            ("质量", attributes.get("match_quality", 0)),
-        ]
-        for name, raw_value in items:
+    def draw_attributes(y, dry):
+        if attributes:
+            metrics = (("抗压", "anti_pressure"), ("团队协作", "teamwork"),
+                       ("进攻", "aggressiveness"), ("对局质量", "match_quality"))
             if not dry:
-                try:
-                    value = max(0, min(100, int(raw_value)))
-                except Exception:
-                    value = 0
-                _draw_mixed(draw, (text_x, y), name, text_size, body_color)
-                draw.text((padding + 190, y + 12), str(value), font=_font_num_display(20), fill=body_color, anchor="rm")
-                bar_x = padding + 220
-                bar_y = y + 4
-                draw.rounded_rectangle([bar_x, bar_y, bar_x + 360, bar_y + 16], radius=8, fill=(50, 55, 60, 255))
-                fill_w = int(360 * value / 100)
-                if value < 40:
-                    fill_color = (235, 87, 87, 255)
-                elif value < 70:
-                    fill_color = (242, 201, 76, 255)
-                else:
-                    fill_color = (39, 174, 96, 255)
-                if fill_w > 0:
-                    draw.rounded_rectangle([bar_x, bar_y, bar_x + fill_w, bar_y + 16], radius=min(8, fill_w // 2), fill=fill_color)
-                # Gaps at 25/50/75 give the bar a scale.
-                for step in (90, 180, 270):
-                    draw.line((bar_x + step, bar_y, bar_x + step, bar_y + 16), fill=(20, 25, 30, 255), width=2)
-            y += 45
-        if section["evaluation"]:
-            y = draw_rich([("综合评价：", muted_color), (section["evaluation"], body_color)], y, dry)
-        return y + 15
+                block_w = (text_w - 3 * 12) // 4
+                for i, (label, key) in enumerate(metrics):
+                    try:
+                        value = max(0, min(100, int(attributes.get(key, 0))))
+                    except (TypeError, ValueError):
+                        value = 0
+                    x = text_x + i * (block_w + 12)
+                    end = x + block_w
+                    color = ally if value >= 70 else highlight_color if value >= 40 else enemy
+                    draw.rounded_rectangle((x, y, end, y + 83), radius=8, fill=tile)
+                    draw.text((x + 15, y + 31), label, anchor="lm", font=_font_chinese(21), fill=body_color)
+                    draw.text((end - 16, y + 31), str(value), font=_font_en_oblique(41), anchor="rm", fill=color)
+                    draw.line((x + 16, y + 63, end - 16, y + 63), width=7, fill="#162233")
+                    if value:
+                        draw.line((x + 16, y + 63, x + 16 + round((block_w - 32) * value / 100), y + 63),
+                                  width=7, fill=color)
+                    for step in (1, 2, 3):
+                        tick = x + 16 + (block_w - 32) * step // 4
+                        draw.line((tick, y + 59, tick, y + 67), fill=tile, width=3)
+            y += 84 + (20 if evaluation or extra else 0)
+        y = note("综合评价", evaluation, y, dry)
+        y = note("下一场", extra, y, dry, highlight_color)
+        return y - (6 if evaluation or extra else 0)
 
-    def draw_comparison(y: int, dry: bool) -> int:
+    def draw_comparison(y, dry):
         blocks = []
-        if lineup:
+        if lineup and lineup.get("stats"):
             blocks.append(("历史场均", [(None, values) for values in lineup["stats"]]))
         if actual:
             blocks.append(("本场人均", actual))
+        col_w = (text_w - 176) // len(_TEAM_COLUMNS)
         for title, rows in blocks:
+            y += 12
             if not dry:
-                draw.rectangle((padding - 6, y, width - padding + 6, y + 32), fill=(38, 45, 53))
-                _draw_mixed(draw, (padding, y + 4), title, 18, body_color)
+                draw.rounded_rectangle((text_x, y, right, y + 38), radius=6, fill=tile)
+                draw.text((text_x + 15, y + 19), title, font=_font_chinese(19), fill=body_color, anchor="lm")
                 for i, (label, _) in enumerate(_TEAM_COLUMNS):
-                    draw_stat_icon(draw, padding + 120 + i * 120, y + 16, 17, label)
-                    _draw_mixed(draw, (padding + 143 + i * 120, y + 4), label, 18, muted_color)
-                for row, (count, values) in enumerate(rows):
-                    color = (135, 206, 250) if row == 0 else (255, 120, 99)
-                    team = ("我方", "敌方")[row]
+                    cx = text_x + 176 + i * col_w + col_w // 2
+                    draw_stat_icon(draw, cx - 31, y + 19, 18, label)
+                    draw.text((cx - 6, y + 19), label, anchor="lm", font=_font_chinese(18), fill=muted_color)
+                for i, (count, row) in enumerate(rows):
+                    color = ally if i == 0 else enemy
+                    side = "我方" if i == 0 else "敌方"
                     if count is not None:
-                        team += f"·{count}人"
-                    top = y + 41 + row * 36
-                    _draw_mixed(draw, (padding, top), team, 18, color)
-                    for i, value in enumerate(values):
-                        text = f"{value:,.1f}" if value is not None else "—"
-                        _draw_mixed(draw, (padding + 120 + i * 120, top), text, 19, color)
-            y += 120
+                        side += f"  ·  {count}人"
+                    mid = y + 62 + i * 37
+                    _draw_mixed(draw, (text_x + 15, mid - 11), side, 19, color)
+                    for col, value in enumerate(row):
+                        cx = text_x + 176 + col * col_w + col_w // 2
+                        number = f"{value:,.1f}" if value is not None else "—"
+                        draw.text((cx, mid), number, font=_font_num_display(19), fill=color, anchor="mm")
+            y += 44 + len(rows) * 37
         return y
 
-    def draw_lineup(y: int, dry: bool) -> int:
+    def draw_lineup(y, dry):
         if not lineup:
-            y = draw_rich([("韩国 Nexon 守望先锋官网历史数据暂不可用。", muted_color)], y, dry, padding)
-            return draw_comparison(y + 6, dry)
-        for note in lineup.get("notes", []):
-            y = draw_rich([(note, highlight_color)], y, dry, padding, width - 2 * padding) + 5
-        if dry:
-            return draw_comparison(y + 136, dry)
-        blue, red = (135, 206, 250), (255, 120, 99)
-        scope = (lineup.get("map_name") or "本场地图") if lineup["mapped"] else "回退至全部地图"
-        _draw_mixed(draw, (padding, y), f"数据来源：韩国 Nexon 守望先锋官网  /  竞技全段位  /  {scope}", 17, muted_color)
-        rate = lineup["rate"]
-        _draw_mixed(draw, (padding, y + 34), f"我方预计胜率  {rate:.1f}%", 24, blue)
-        _draw_mixed(draw, (width - padding - 180, y + 37), f"敌方  {100-rate:.1f}%", 21, red)
-        split = padding + int((width - 2 * padding) * rate / 100)
-        draw.rounded_rectangle((padding, y + 74, split - 2, y + 81), radius=4, fill=blue)
-        draw.rounded_rectangle((split + 2, y + 74, width - padding, y + 81), radius=4, fill=red)
-        for i, (label, value) in enumerate(zip(("克制", "协同", "地图"), lineup["factors"])):
-            value_text = f"{value:+.1f}%" if abs(value) >= .05 else "0.0%"
-            if i == 2 and not lineup["mapped"]:
-                value_text = "—"
-            _draw_mixed(draw, (padding + i * 235, y + 92), f"{label}  {value_text}", 19, body_color)
-        return draw_comparison(y + 136, dry)
+            if "lineup" in json_data:
+                y = draw_rich([("韩国 Nexon 守望先锋官网历史数据暂不可用。", muted_color)], y, dry)
+            return draw_comparison(y, dry)
+        for text in lineup.get("notes") or []:
+            y = draw_rich([(text, highlight_color)], y, dry) + 8
+        if not dry:
+            scope = (lineup.get("map_name") or "本场地图") if lineup["mapped"] else "全部地图"
+            _draw_mixed(draw, (text_x, y), f"韩国 Nexon 守望先锋官网  /  竞技全段位  /  {scope}", 17, muted_color)
+            rate = lineup["rate"]
+            draw.text((text_x, y + 55), "我方预计胜率", font=_font_chinese(21), fill=ally, anchor="lm")
+            draw.text((text_x + 144, y + 54), f"{rate:.1f}%", font=_font_en_oblique(38), fill=ally, anchor="lm")
+            draw.text((right - 104, y + 55), "敌方", font=_font_chinese(21), fill=enemy, anchor="rm")
+            draw.text((right, y + 54), f"{100-rate:.1f}%", font=_font_en_oblique(38), fill=enemy, anchor="rm")
+            split = text_x + round(text_w * rate / 100)
+            if split > text_x + 2:
+                draw.rounded_rectangle((text_x, y + 84, split - 2, y + 95), radius=5, fill=ally)
+            if split < right - 2:
+                draw.rounded_rectangle((split + 2, y + 84, right, y + 95), radius=5, fill=enemy)
+            for i, (label, value) in enumerate(zip(("克制", "协同", "地图"), lineup["factors"])):
+                unavailable = i == 2 and not lineup["mapped"]
+                value_text = "—" if unavailable else f"{value:+.1f}%" if abs(value) >= .05 else "0.0%"
+                cx = text_x + (2 * i + 1) * text_w // 6
+                draw.text((cx - 12, y + 123), label, font=_font_chinese(19), fill=muted_color, anchor="rm")
+                _draw_mixed(draw, (cx, y + 112), value_text, 19, body_color)
+        return draw_comparison(y + 143, dry)
 
-    def draw_swaps(y: int, dry: bool) -> int:
-        bans = lineup["bans"]
+    def draw_swaps(y, dry):
         portraits = {}
-        if not dry:
-            heroes = {h["name"]: h for h in _load_ow_config().get("heroList", []) if h.get("name")}
+        heroes = {h["name"]: h for h in config.get("heroList", []) if h.get("name")}
 
-        def draw_hero(x: int, name: str, gain: Optional[float] = None) -> None:
+        def draw_hero(x, mid, name, gain=None):
             if name not in portraits:
-                url = _hero_icon_url(heroes.get(name, {}))
-                portraits[name] = _load_icon_rgba(url, size=(42, 42)) if url else None
-            icon = portraits[name]
-            if icon is not None:
-                image.alpha_composite(icon, (x, y + 9))
-                x += 49
-            if gain is None:
-                _draw_mixed(draw, (x, y + 17), name, 18, body_color)
-            else:
-                _draw_mixed(draw, (x, y + 6), name, 17, body_color)
-                _draw_mixed(draw, (x, y + 30), f"+{gain:.1f}", 17, (108, 216, 175))
+                portraits[name] = _match_hero_art(heroes.get(name, {}), {}, 62)
+            image.alpha_composite(portraits[name], (x, mid - 31))
+            face = _font_chinese(19)
+            draw.text((x + 64, mid), _fit_text(draw, name, face, 115), font=face, fill=body_color, anchor="lm")
+            if gain is not None:
+                draw.text((x + 247, mid), f"+{gain:.1f}", font=_font_meta(19), fill=ally, anchor="rm")
 
-        for index, (hero, options) in enumerate(lineup["swaps"]):
+        for hero, options in lineup.get("swaps") or []:
             if not dry:
-                if index % 2 == 0:
-                    draw.rectangle((padding, y, width - padding, y + 59), fill=(33, 40, 49))
-                draw_hero(padding + 6, hero)
-                draw.line((padding + 161, y + 10, padding + 161, y + 50), fill=(65, 75, 86))
+                draw.rounded_rectangle((text_x, y, right, y + 64), radius=7, fill=tile)
+                draw_hero(text_x + 5, y + 32, hero)
+                draw.text((text_x + 198, y + 32), "→", font=_font_chinese(24), anchor="mm", fill=muted_color)
                 if not options:
-                    _draw_mixed(draw, (padding + 180, y + 18), "暂无更优选择", 17, muted_color)
-                for i, (name, gain) in enumerate(options):
-                    draw_hero(padding + 180 + i * 180, name, gain)
-            y += 62
+                    draw.text((text_x + 243, y + 32), "暂无更优选择", font=_font_chinese(18), fill=muted_color, anchor="lm")
+                for i, (name, gain) in enumerate(options[:3]):
+                    draw_hero(text_x + 222 + i * 272, y + 32, name, gain)
+            y += 70
         if not dry:
-            _draw_mixed(draw, (padding, y + 6), "按展示英雄逐位替换，数值为预计胜率提升的百分点。", 16, muted_color)
-        y += 48
+            _draw_mixed(draw, (text_x, y + 9), "按展示英雄逐位替换，数值表示预计胜率提升的百分点。", 17, muted_color)
+        y += 38
+        bans = lineup.get("bans")
         if bans is not None:
             if not dry:
-                _draw_mixed(draw, (padding, y), "Ban 位建议", 22, accent_color)
+                heading("禁用建议", y + 29)
                 if not bans:
-                    _draw_mixed(draw, (padding, y + 40), "暂无建议", 18, muted_color)
-                for i, name in enumerate(bans):
-                    _draw_mixed(draw, (padding + i * 144, y + 40), f"{i+1}. {name}", 17, body_color)
+                    draw.text((text_x + 160, y + 43), "暂无建议", font=_font_chinese(18), fill=muted_color, anchor="lm")
+                for i, name in enumerate(bans[:5]):
+                    draw_hero(text_x + 144 + i * ((text_w - 144) // 5), y + 43, name)
             y += 80
         return y
 
-    def draw_sections(dry: bool) -> int:
-        y = 110
-        for section in sections:
-            y = draw_title(section, y, dry)
-            if section["type"] == "score":
-                y = draw_score(section, y, dry)
-            elif section["type"] == "text":
-                y = draw_rich(section["segments"], y, dry) + 15
-            elif section["type"] == "red_black":
-                y = draw_red_black(section, y, dry)
-            elif section["type"] == "carry_index":
-                y = draw_carry(section, y, dry)
-            elif section["type"] == "lineup":
-                y = draw_lineup(y, dry)
-            elif section["type"] == "swaps":
-                y = draw_swaps(y, dry)
-            elif section["type"] == "attributes":
-                y = draw_attributes(section, y, dry)
-            y += 30
-        return y
+    # Measure the same text runs and table rows used for painting each section.
+    sections = []
+    if has_ai or focus or target_hero_images:
+        sections.append(("", "", draw_focus))
+    if highlight or roles or outstanding or overview:
+        sections.append(("关键数据红黑榜" if highlight or roles or outstanding else "比赛回顾", "", draw_highlights))
+    if ranks:
+        sections.append(("个人全场排名", "", draw_ranks))
+    if carry:
+        hint = GRADE_HINT
+        if any(row.get("provisional") for row in carry):
+            hint += " · 仅供参考"
+        sections.append(("全场表现评分", hint, draw_carry))
+    if attributes or evaluation or extra:
+        sections.append(("团队属性与综合评价" if evaluation else "团队属性", "满分 100", draw_attributes))
+    if lineup or actual or "lineup" in json_data:
+        sections.append(("阵容评价", "", draw_lineup))
+    if lineup and (lineup.get("swaps") or lineup.get("bans") is not None):
+        sections.append(("我方更换建议", "", draw_swaps))
 
-    draw = temp_draw
-    total_height = draw_sections(True) + 10 + 70 + (28 if footer_source else 0)
-
-    image = Image.new("RGBA", (width, int(total_height)), (20, 25, 30, 255))
+    y = 150
+    panels = []
+    for title, hint, paint in sections:
+        start = y + 21 + (48 if title else 0)
+        bottom = paint(start, True) + 19
+        panels.append((y, bottom, start, title, hint, paint))
+        y = bottom + 16
+    generated = clean(json_data.get("generated_at"))
+    image = Image.new("RGBA", (width, y + (40 if generated or footer_source else 12)), background)
     draw = ImageDraw.Draw(image)
-    if map_icon_img is not None:
-        target_w, target_h = width, 80
-        # Keep the original scale for small maps and repeat them across the banner.
-        orig_w, orig_h = map_icon_img.size
-        ratio = max(target_h / orig_h, min(1, target_w / orig_w))
-        tile = _resize_image(map_icon_img, (round(orig_w * ratio), round(orig_h * ratio)))
-        cropped = Image.new("RGBA", (target_w, target_h))
-        for x in range(0, target_w, tile.width):
-            cropped.paste(tile, (x, (target_h - tile.height) // 2))
-        overlay = Image.new("RGBA", cropped.size, (0, 0, 0, 100))
-        image.paste(Image.alpha_composite(cropped.convert("RGBA"), overlay), (0, 0))
-    else:
-        draw.rectangle([0, 0, width, 80], fill=(235, 126, 21, 255))
-
-    draw.text((padding, 18), ">> AI锐评" if has_ai else ">> 对局分析", font=font_title, fill=(255, 255, 255, 255))
-    header_text = f"{map_name or '本场对局'} - {match_result or '总览'}"
-    draw_map_mode_icon(image, map_name, width - padding - measure(header_text, _font_chinese(22)) - 32, 27, 24)
-    draw.text((width - padding - measure(header_text, _font_chinese(22)), 27), header_text, font=_font_chinese(22), fill=(255, 255, 255, 220))
-
-    draw_sections(False)
-
-    footer_y = int(total_height) - 48
+    mode = "AI 锐评" if has_ai else "对局分析"
+    _draw_player_card(image, config, player_name or focus_id, player_card or {},
+                      map_guid=map_guid or match.get("mapGuid"), bnet_id=bnet_id,
+                      risk_status=risk_status, map_image=map_icon_img, reserve_right=246,
+                      subtitle=f"{mode}  ·  {map_name or '本场对局'}")
+    result = match_result or "总览"
+    result_color = {"胜利": ally, "失败": enemy}.get(result, body_color)
+    card_right = width - padding
+    draw.rounded_rectangle((card_right - 225, 23, card_right, 87), radius=9, fill="#1D2C40")
+    draw_map_mode_icon(image, map_name, card_right - 210, 42, 26)
+    draw.text((card_right - 171, 55), result, font=_font_chinese(24), fill=result_color, anchor="lm")
+    # Use elapsed time when the raw scores don't agree with the reported result.
+    seconds = int(match.get("gameTimeSec") or 0)
+    detail = f"{seconds // 60:02d}:{seconds % 60:02d}" if seconds else ""
+    if score := verified_score(match):
+        detail = f"{score[0]} - {score[1]}"
+    draw.text((card_right - 53, 54), detail, font=_font_en_oblique(39), fill=body_color, anchor="mm")
+    for top, bottom, start, title, hint, paint in panels:
+        draw.rounded_rectangle((padding, top, width - padding, bottom), radius=14, fill=panel)
+        if title:
+            heading(title, top + 20)
+        if hint:
+            _draw_mixed(draw, (right - _mixed_width(draw, hint, 17), top + 24), hint, 17, muted_color)
+        paint(start, False)
     if footer_source:
-        _draw_mixed(draw, (padding, footer_y - 20), f"提示词来源：{footer_source}", 16, muted_color)
-    footer = f"生成时间：{json_data.get('generated_at') or ''}".strip()
-    _draw_mixed(draw, (padding, footer_y), footer, 16, muted_color)
+        _draw_mixed(draw, (padding, y + 1), f"提示词来源  {footer_source}", 16, muted_color)
+    if generated:
+        stamp = f"生成时间  {generated}"
+        _draw_mixed(draw, (width - padding - _mixed_width(draw, stamp, 16), y + 1), stamp, 16, muted_color)
     return _pil_to_rendered(image)
 
 

@@ -1,4 +1,4 @@
-"""Explainable game-preference summaries from one mode's lifetime hero records.
+"""Explainable game-preference summaries from a single mode and reporting period.
 
 Style scores describe a hero pool and deliberately do not measure psychology,
 player strength, or actual teamwork. No network requests or credential storage.
@@ -8,7 +8,8 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
-from .combat import MIN_GAP, MIN_HOURS, analyze_combat, pool_depth, tool_coverage
+from .averages import sample_info
+from .combat import MIN_GAP, MIN_HOURS, analyze_combat, finalize_persona, pool_depth, tool_coverage
 from .persona import build_persona
 from .specialties import (
     basic_record, collect_specialties, indexed_radar, objective_times, radar_axes, relative_delta,
@@ -17,7 +18,7 @@ from .specialties import (
 
 
 ROLE_NAMES = {"Tank": "重装", "Damage": "输出", "Support": "支援",
-              "tank": "重装", "dps": "输出", "healer": "支援",
+              "tank": "重装", "dps": "输出", "healer": "支援", "support": "支援", "damage": "输出",
               "重装": "重装", "输出": "输出", "支援": "支援"}
 MODE_NAMES = {"quick": "快速比赛", "competitive": "竞技比赛",
               "stadium_quick": "角斗领域快速", "stadium_competitive": "角斗领域竞技"}
@@ -169,14 +170,16 @@ def _overlay(statistics, heroes, total):
             "coverage_pct": _pct(covered, total), "evidence": evidence,
             "rule": "同英雄每10分钟伤害与消灭均比中位数高至少10%；支援英雄也检查治疗与助攻。该英雄需有至少5小时。",
             "rule_note": "10%和5小时均为启发式展示阈值，不是经过验证的实力分档。",
-            "scope_note": "只描述有可比数据的英雄，不外推全部生涯，也不改变主称号。",
+            "scope_note": "单项标签供查阅，主称号由符合条件的多项实战表现和英雄池共同判定。",
             "reference_note": "参考为小程序返回的中位数；样本覆盖范围与段位构成未披露。"}
 
 
-def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=None, role_charts=None):
-    """Build a credential-free report. The caller supplies one mode's total records."""
+def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=None, role_charts=None,
+                   season_id=None):
+    """The caller supplies either lifetime records or one verified Dashen season."""
     if mode not in MODE_NAMES:
         raise ValueError("Unsupported career-personality mode")
+    seasonal = season_id is not None
     if catalog is None:
         from .tags import load_catalog
         catalog = load_catalog()
@@ -226,7 +229,7 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
         heroes.append(entry)
         raw_by_name[name] = raw
     heroes.sort(key=lambda hero: (-hero["hours"], hero["name"]))
-    total = sum(hero["hours"] for hero in heroes)
+    total = math.fsum(hero["hours"] for hero in heroes)
     for hero in heroes:
         hero["percent_of_total"] = _pct(hero["hours"], total)
     dimensions = {"weapon": _weighted(heroes, "weapon", ["长枪", "短枪", "其他"], "输出"),
@@ -248,12 +251,20 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
         report_notes.append("存在未标注英雄；它们保留在总时长中，各维度单独展示标签覆盖率。")
     if input_issues:
         report_notes.append("部分英雄记录缺失、重复或格式异常，未纳入累计；请核实上游数据后再生成组合称号。")
+    if seasonal:
+        report_notes.extend([
+            "本赛季按所选预设职责模式的出场秒数汇总，每位英雄按一类机制计入一次。",
+            "技能标签表示英雄具备的工具。个人实战仅取本赛季每 10 分钟记录，不补入生涯雷达。",
+        ])
+    else:
+        report_notes.extend([
+            "时长为小程序取整小时；零小时可能仍有少量游玩记录，本报告只按返回的正时长计算。",
+            "当前英雄标签用于解释生涯累计偏好，不能还原历史版本中的英雄机制与阵容。",
+            "小程序中位数和前20%线与同英雄、同模式的每10分钟个人值核对。存活和协防单独使用雷达原值。",
+        ])
     report_notes.extend([
-        "时长为小程序取整小时；零小时可能仍有少量游玩记录，本报告只按返回的正时长计算。",
-        "当前英雄标签用于解释生涯累计偏好，不能还原历史版本中的英雄机制与阵容。",
         "打法构成是英雄标签按时长加权；机动、侧翼、自主和协同工具分不代表实际打法或玩家排名。",
         "当前标签按常规英雄机制维护；角斗领域的强化组合可能改变实际打法。" if mode.startswith("stadium") else "长短枪仅在输出英雄内计算，飞行物、光束与近战等归其他。",
-        "小程序中位数和前20%线与同英雄、同模式的每10分钟个人值核对。存活和协防只显示雷达原值。",
         "个人同职责均值按其他同职责英雄的时长加权，每项至少需5小时。英雄技能的实际施放频率无法由时长推断。",
         "描述游戏偏好，不推断现实性格；团队与独狼需要对局层面的配合证据。"])
     identity = ({key: player[key] for key in ("display_name", "bnet_id") if key in player}
@@ -261,20 +272,21 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
     complete = not input_issues and all(
         _complete(dimensions[key]) for key in ("tactics", "mobility", "flank", "roles")
     )
-    persona = build_persona(heroes, total, pool, complete=complete)
+    persona = build_persona(heroes, total, pool, complete=complete, seasonal=seasonal)
     relevant_tags = {a["key"]: a["matched_tags"] for a in persona["evidence"]}
     statistics = []
     for hero in heroes:
         raw = raw_by_name[hero["name"]]
-        radar = indexed_radar(raw)
+        radar = {} if seasonal else indexed_radar(raw)
         hero["record"] = basic_record(raw)
         hero["objective_seconds"] = objective_times(raw)
         hero["specialties"] = collect_specialties(raw, hero, relevant_tags)
         hero["radar_axes"] = radar_axes(radar)
         statistics.extend(_statistics(raw, hero, radar))
     combat = analyze_combat(heroes, statistics, persona, total, focus=focus)
-    combat["role_radar"] = role_radar(role_charts, dimensions["roles"]["hours"])
-    return {"ok": True, "schema_version": 1, "is_demo": False, "data_source": "mini_program",
+    combat["role_radar"] = [] if seasonal else role_radar(role_charts, dimensions["roles"]["hours"])
+    combat["sample"] = sample_info()
+    result = {"ok": True, "schema_version": 1, "is_demo": False, "data_source": "mini_program",
             "scope": "total", "mode": mode, "mode_label": MODE_NAMES[mode],
             "player": identity, "display_name": identity.get("display_name") or "玩家",
             "tag_version": catalog.get("version", "unknown"), "catalog_hero_count": len(tag_map),
@@ -285,3 +297,14 @@ def analyze_career(heroes_raw, player, mode, *, catalog=None, notes=None, focus=
             "team_vs_solo": {"value": None, "status": "证据不足",
                              "explanation": "自主与协同工具偏好可以并存；累计数据无法识别实际集火、保护时机或脱离团队行为。"},
             "excluded": excluded, "notes": list(dict.fromkeys(report_notes))}
+    if seasonal:
+        result.update(scope="season", season_id=season_id, data_source="dashen", time_unit="小时",
+                      mode_label=f"S{season_id} · {MODE_NAMES[mode]}",
+                      source_scope={"mode": mode, "season_id": season_id, "queue": "presets",
+                                    "time_precision": "seconds"})
+        combat["sample"]["status"] = "different_scope"
+        result["data_overlay"].update(status="different_scope", rule=None, rule_note=None,
+                                      scope_note="赛季卡按全英雄时长和本赛季实战判定。",
+                                      reference_note="没有同赛季、同模式的同英雄中位数。")
+    finalize_persona(result)
+    return result

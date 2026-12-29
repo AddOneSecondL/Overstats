@@ -2112,9 +2112,17 @@ function moduleDefaults(id) {
       const generate = node("button", "primary-button", "生成锐评");
       const scores = data.scores;
       if (scores) {
-        review.append(node("h4", "", "对局评分（本地统计）"), node("p", "",
-          "抗压 " + scores.anti_pressure + " · 配合 " + scores.teamwork +
-          " · 进攻 " + scores.aggressiveness + " · 对局质量 " + scores.match_quality));
+        const grades = node("div", "review-grades");
+        for (const [label, score] of [["抗压", scores.anti_pressure], ["团队协作", scores.teamwork],
+                                      ["进攻", scores.aggressiveness], ["对局质量", scores.match_quality]]) {
+          const tile = node("div", "");
+          const meter = node("span", "");
+          meter.style.width = Math.min(100, Math.max(0, score)) + "%";
+          tile.className = score >= 70 ? "high" : score >= 40 ? "mid" : "low";
+          tile.append(node("span", "", label), node("strong", "", String(score)), meter);
+          grades.append(tile);
+        }
+        review.append(node("h4", "", "对局评分（本地统计）"), grades);
       }
       if (data.ai_ready === false) {
         review.append(node("p", "", "AI 锐评尚未启用。请在服务端配置 ANALYSIS_BASE_URL 和 ANALYSIS_API_KEY 后重启服务。"));
@@ -2128,6 +2136,10 @@ function moduleDefaults(id) {
           for (const [title, text] of response.sections) {
             review.append(node("h4", "", title), node("p", "", text));
           }
+          if (response.review) {
+            data.review = response.review;
+            if (matchContent.contains(review)) show("review");
+          }
         });
         generate.disabled = false;
       };
@@ -2135,12 +2147,13 @@ function moduleDefaults(id) {
       const views = {
         board: model?.teams.some(team => team.length) && interactiveBoard(model),
         personal: model?.heroes.length && interactiveHeroes(model.heroes, model.icons),
+        review,
       };
       function show(tab) {
         dismiss();
         matchTools.replaceChildren();
         for (const el of matchTabs.children) el.setAttribute("aria-pressed", String(el.dataset.tab === tab));
-        if (tab === "review") {
+        if (tab === "review" && !data.review) {
           matchContent.replaceChildren(data.fight ? node("p", "", "角斗领域暂不支持 AI 锐评") : review);
         } else if (!data[tab]) {
           matchContent.replaceChildren(node("p", "", "本场未返回个人英雄数据"));
@@ -2149,7 +2162,7 @@ function moduleDefaults(id) {
           const sheet = node("div", "report-sheet");
           sheet.dataset.tab = tab;
           const image = new Image();
-          image.alt = tab === "board" ? "双方单场战绩" : "个人英雄数据";
+          image.alt = tab === "board" ? "双方单场战绩" : tab === "review" ? "AI 锐评战报" : "个人英雄数据";
           image.onload = () => {
             const regions = data.regions?.[tab] || [];
             const players = regions.filter(r => r.ranks?.length);
@@ -2174,9 +2187,10 @@ function moduleDefaults(id) {
           outline.type = "button";
           outline.setAttribute("aria-pressed", "false");
           outline.onclick = () => outline.setAttribute("aria-pressed", String(sheet.classList.toggle("outline-regions")));
-          matchTools.append(outline, zoom);
+          if (tab !== "review") matchTools.append(outline);
+          matchTools.append(zoom);
           if (views[tab]) {
-            const label = tab === "board" ? "数据对比" : "指标列表";
+            const label = tab === "board" ? "数据对比" : tab === "review" ? "文字版" : "指标列表";
             const toggle = node("button", "ghost-button", label);
             toggle.type = "button";
             toggle.onclick = () => {

@@ -197,14 +197,14 @@ class CombatChecks(unittest.TestCase):
         self.assertEqual(t["最后一击占消灭"]["hours"], 15)
         self.assertEqual(len(report(pick("安娜", 5, 2, 3, 10))["combat"]["tempo"]), 1)
 
-    def test_secondary_title_is_evidenced_and_never_changes_main(self):
+    def test_legacy_comparison_evidence_and_separate_kit_result(self):
         def pick(hours, value):
             return hero("安娜", hours, metrics=[item(k, value) for k in ("对英雄伤害量", "消灭", "治疗量", "助攻")],
                         axes=[dim(k, value, 10) for k in ("伤害", "消灭", "治疗", "助攻")])
         d = report(pick(10, 11))
         self.assertEqual(d["combat"]["measured"]["title"], "红蓝血条都管")
         self.assertEqual(len(d["combat"]["measured"]["evidence"]), 4)
-        self.assertEqual(d["persona"], report(pick(10, 8))["persona"])
+        self.assertEqual(d["persona"]["pool_match"], report(pick(10, 8))["persona"]["pool_match"])
         self.assertIsNone(report(pick(10, 10.9999))["combat"]["measured"])
         self.assertIsNone(report(pick(9, 12))["combat"]["measured"])
         self.assertIsNone(report(pick(4, 12), row("天使", 9))["heroes"][1]["measured"])
@@ -469,12 +469,14 @@ class EndpointChecks(unittest.IsolatedAsyncioTestCase):
         pinned = (await self.fetch(fake, focus=" TrACeR ", view="detail")).data
         self.assertEqual(pinned["combat"]["featured"], ["猎空"])
         self.assertEqual(pinned["persona"], all_data["persona"])
-        self.assertEqual([name for _, name in fake.requests if name], ["tracer", "tracer"])
+        self.assertCountEqual([name for _, name in fake.requests if name],
+                              ["ana", "kiriko", "mercy", "tracer"] * 2)
         self.assertEqual(pinned["source_scope"]["season_id"], "total")
         self.assertEqual(pinned["view"], "detail")
 
-    async def test_png_views_and_fast_card(self):
+    async def test_every_view_uses_the_same_combat_evidence(self):
         sizes = {}
+        titles = []
         for view in ("card", "detail", "full"):
             fake = MiniProgramFixture()
             result = await self.fetch(fake, focus="安娜", view=view, render=True)
@@ -482,13 +484,15 @@ class EndpointChecks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((img.format, img.width), ("PNG", 1120))
                 sizes[view] = img.height
                 img.verify()
-            if view == "card":
-                self.assertFalse(any("/hero/" in path or "hexagon" in path for path, _ in fake.requests))
-                self.means.assert_not_awaited()
+            self.assertEqual(result.data["persona"]["kind"], "playstyle")
+            titles.append(result.data["persona"]["title"])
+            self.assertCountEqual([name for _, name in fake.requests if name], ["ana", "kiriko", "mercy"] * 2)
+        self.assertEqual(len(set(titles)), 1)
+        self.assertLessEqual(sizes["card"], 774)
         self.assertGreater(sizes["full"], sizes["detail"])
-        self.assertGreater(sizes["detail"], sizes["card"])
+        self.assertLessEqual(sizes["detail"], 1150)
         self.assertEqual(sizes["full"], render_career_personality(result.data, view="card").height + sizes["detail"])
-        self.assertEqual(self.means.await_count, 2)
+        self.assertEqual(self.means.await_count, 3)
 
     async def test_auth_and_target_mismatches_are_fatal(self):
         for fault, status in (("auth", 401), ("role_auth", 401), ("wrong_hero", 502),

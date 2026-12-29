@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from ..font_resolver import load_font, resolve_resource_dir
+from ..stat_icons import draw_stat_icon
 
 WIDTH, SCALE = 1120, 2
 BG, NAVY, INK = "#F5F6F8", "#14223A", "#17273E"
@@ -44,6 +45,16 @@ def _fmt(value, places=1):
 
 def _pct(value, places=1):
     return "—" if _number(value) is None else _fmt(value, places) + "%"
+
+
+def _duration(hours):
+    if 0 < hours < 1:
+        minutes = int(hours * 60 + 1e-9)
+        return f"{minutes} 分钟" if minutes else "不足 1 分钟"
+    # Do not round up across the individual and whole-pool eligibility thresholds.
+    if 4.95 <= hours < 5 or 9.95 <= hours < 10:
+        return f"{int(hours)} 小时 {int(hours * 60 + 1e-9) % 60} 分"
+    return _fmt(hours) + " 小时"
 
 
 @lru_cache(maxsize=64)
@@ -139,7 +150,8 @@ class _Surface:
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, part.width, part.height), radius=16 * SCALE, fill=255)
         self.image.paste(part, (x * SCALE, y * SCALE), mask)
         if source is None:
-            self.fit(x + 10, y + 23, str(hero.get("name") or "?")[:2], size - 20, size=24, bold=True)
+            self.fit(x + size / 2, y + size / 2, str(hero.get("name") or "?")[:2], size - 8,
+                     size=24, bold=True, anchor="mm")
 
 
 def _polygon(s, color, *points):
@@ -179,175 +191,219 @@ def _header(s, data, p, hero, palette):
         x = 54 + i * 14
         _polygon(s, light, (x + 10, 43), (x + 19, 43), (x + 9, 68), (x, 68))
     s.text(107, 36, "OVERSTATS", 27, "#FFFFFF", True)
-    s.text(300, 40, "守望人格卡", 22, "#D2DFEE", True)
+    pool = data.get("season_pool")
+    s.text(300, 40, "赛季人格卡" if pool else "守望人格卡", 22, "#D2DFEE", True)
     if data.get("is_demo"):
         s.text(444, 42, "模拟数据", 18, "#AABCD1")
-    name = str((data.get("player") or {}).get("display_name") or data.get("display_name") or "玩家")
-    s.fit(54, 110, " ".join(name.split()), 500, size=29, color=light, bold=True)
-    s.fit(49, 153, p["title"], 536, size=79, color="#FFFFFF", minimum=45, bold=True)
-    s.fit(55, 272, p["quote"], 513, size=27, color="#EBF1F8", minimum=19)
-    x = 54
-    for chip in p.get("chips", []):
-        w = round(s.width(chip, 20, True)) + 34
-        s.box((x, 350, x + w, 392), "#2B3B54", 8)
-        s.text(x + 17, 356, chip, 20, light, True)
-        x += w + 12
-    if not p.get("chips"):
-        s.fit(54, 356, p.get("rule", ""), 505, size=21, color=light)
+    name = str(data.get("display_name") or "玩家")
+    s.fit(54, 108, " ".join(name.split()), 525, size=31, color=light, bold=True)
+    s.fit(49, 152, p["title"], 560, size=83, color="#FFFFFF", minimum=43, bold=True)
+    s.fit(55, 274, p["quote"], 525, size=29, color="#EBF1F8", minimum=20)
+    if p["status"] != "ready" and not pool:
+        if p["status"] == "incomplete_tags":
+            s.fit(54, 359, p.get("rule", ""), 507, size=22, color=light)
+        return
+    role_only = (p.get("playstyle") or {}).get("scope") == "role"
+    subtitle = (hero.get("subrole") or "") + (hero.get("role") or "")
+    tag = f'{hero["role"]}  /  职责整体' if role_only else f'{hero["name"]}  /  {subtitle}'
+    if pool:
+        tag = pool["direction"] or "赛季记录"
+        if len(pool.get("leading_styles", ())) == 2:
+            tag = " + ".join(pool["leading_styles"])
+    width = min(302, s.width(tag, 24, True) + 42)
+    s.box((54, 351, 54 + width, 401), "#283B54", 8)
+    s.fit(74, 358, tag, width - 39, size=24, color=light, bold=True)
+    scope = f'{data["mode_label"]}  ·  {_duration(data["total_hours"])}'
+    s.fit(80 + width, 360, scope, 500 - width, size=23, color="#D2DFEE")
 
 
-def _roster(s, data, heroes, y):
-    s.box((0, y, WIDTH, y + 157), "#FFFFFF", 0)
-    mode = data.get("mode_label") or MODE_NAMES.get(data.get("mode"), "生涯累计")
-    s.text(52, y + 24, mode + "  /  生涯累计", 21, MUTED, True)
-    s.text(1067, y + 24, f"{_fmt(data['total_hours'])} 小时   ·   {len(heroes)} 位英雄", 21, MUTED, True, "ra")
-    for i, hero in enumerate(heroes[:4]):
-        x = 52 + 261 * i
-        s.portrait(hero, x, y + 62, 70)
-        s.fit(x + 84, y + 60, hero["name"], 159, size=24, bold=True)
-        s.fit(x + 84, y + 97, _fmt(hero["hours"]) + " h   " + _pct(hero["percent_of_total"]),
-              159, size=20, color=MUTED)
-    if not heroes:
-        s.text(52, y + 77, "所选模式没有有效的正时长记录。", 24, INK)
-    return y + 157
+def _delta(value):
+    if abs(value) < .05:
+        return "0%"
+    return ("+" if value > 0 else "−") + _pct(abs(value))
 
 
-def _example(axis, anchor):
-    hits = axis["hits"]
-    if axis["key"] in ("role", "subrole"):
-        names = "、".join(h["hero"] for h in hits[:3])
-        return names + (f"等 {len(hits)} 位英雄" if len(hits) > 3 else "") + "  ·  " + _fmt(axis["hours"]) + " 小时"
-    main = next(h for h in hits if h["hero"] == anchor)["matches"][0]
-    example = f'{anchor} · {main["source"]} → {main["tag"]}'
-    for hit in hits:
-        for m in hit["matches"]:
-            if m["tag"] != main["tag"] and hit["hero"] != anchor:
-                other = f'{hit["hero"]} · {m["source"]} → {m["tag"]}'
-                if len(example + other) <= 32:
-                    return example + "    " + other
-    return example + f'    共 {len(hits)} 位英雄匹配' if len(hits) > 1 else example
+def _reading_text(reading):
+    if reading.get("basis") in ("hero_median", "role_median", "hero_radar_median"):
+        return reading["label"], _delta(reading["delta_pct"])
+    unit = reading["unit"]
+    if unit == "%":
+        return reading["label"], _pct(reading["value"])
+    value = _fmt(reading["value"], 2)
+    return reading["label"], value + " " + unit.split("/")[0]
 
 
-def _scorecard(s, p, palette, y):
-    _, bar, ink = palette
-    s.text(52, y + 30, "为什么是这个称号？", 33, INK, True)
-    s.text(947, y + 47, "匹配分", 21, MUTED, True, "ra")
-    s.text(1067, y + 23, _fmt(p["score"]), 42, ink, True, "ra")
-    anchor = p["anchors"][0]
-    s.fit(53, y + 86, f"{anchor}四项全中。按英雄时长计算，每位英雄在同一项只计一次。", 1010, size=22, color=MUTED)
-    y += 135
-    s.box((47, y, 1073, y + 400), "#FFFFFF", 19)
-    for i, axis in enumerate(p["evidence"]):
-        yy = y + 100 * i
-        if i:
-            s.line(73, yy, 1046, yy, "#E3E8EF")
-        s.text(77, yy + 32, axis["label"], 22, ink, True)
-        s.fit(193, yy + 15, " / ".join(axis["matched_tags"]), 535, size=25, bold=True)
-        s.fit(193, yy + 55, _example(axis, anchor), 543, size=20, color=MUTED)
-        ratio = axis["share_pct"] / 100
-        s.box((765, yy + 64, 928, yy + 73), PALE, 4)
-        if ratio > 0:
-            s.box((765, yy + 64, 765 + 163 * ratio, yy + 73), bar, 4)
-        s.text(929, yy + 23, f'{_pct(axis["share_pct"])} × {axis["weight"]}', 22, MUTED, True, "ra")
-        s.text(1042, yy + 29, "+" + _fmt(axis["points"]), 26, INK, True, "ra")
-    y += 415
-    rival = p.get("runner_up")
-    if rival:
-        label = "同分称号" if rival["tied"] else "第二名"
-        s.text(53, y, f'{label}   {rival["title"]}   {_fmt(rival["score"])} 分', 20, MUTED)
+def _scope(decision):
+    first = decision["evidence"][0]
+    basis = first.get("basis")
+    if decision["scope"] == "role":
+        return "较同职责中位数"
+    if basis == "hero_median":
+        return "较同英雄中位数"
+    if basis == "hero_radar_median":
+        return "每 10 分钟 · 存活较同英雄中位数"
+    if basis == "local_mean":
+        return f'本地混合样本 {first["sample_count"]} 条 · 每 10 分钟'
+    if decision["key"] == "solo":
+        return "每 10 分钟 · 占总消灭"
+    if decision["key"] == "finish":
+        return "占总消灭 · 每 10 分钟"
+    return "每 10 分钟"
+
+
+def _hero_mark(s, hero, y):
+    s.portrait(hero, 54, y - 34, 68)
+    s.fit(142, y - 40, hero["name"], 150, size=28, color=INK, bold=True)
+    s.fit(143, y + 3, _duration(hero["hours"]), 150, size=22, color=MUTED)
+
+
+def _personal(value, amount):
+    return _fmt(value, 0 if amount and value >= 100 else 2)
+
+
+def _extra_stat(s, hero, row, left, right, y, ink):
+    draw_stat_icon(s.draw, left * SCALE, y * SCALE, 29 * SCALE, row["key"],
+                   hero=hero["name"], fill=ink)
+    unit = row["unit"].split("/")[0]
+    value = _personal(row["value"], unit == "点") + " " + unit
+    size = min(s.width(value, 26, True) + 2, (right - left) * .45)
+    s.fit(left + 39, y, row["label"], right - left - size - 46, size=25,
+          minimum=18, color=MUTED, anchor="lm")
+    s.fit(right, y, value, size, size=26, bold=True, anchor="rm")
+
+
+def _proof_row(s, hero, readings, ink, y, role_only=False, details=()):
+    if role_only:
+        s.fit(55, y - 22, f'{hero["role"]}  ·  {_fmt(hero["hours"])} 小时', 248, size=26, bold=True)
     else:
-        s.text(53, y, "只有这一种称号满足入选条件", 20, MUTED)
-    s.text(1067, y, "命中时长占比 × 权重  ·  同行标签满足其一即可", 19, MUTED, anchor="ra")
-    return y + 55
+        _hero_mark(s, hero, y)
+    if readings[0].get("minimum") is not None:
+        # The title comes from an observed rate. A lifetime total or a best
+        # match next to it would suggest that those were part of the rule.
+        r = readings[0]
+        readings = [r, {"label": "称号门槛", "value": r["minimum"], "unit": r["unit"]}]
+    # Only the solo pattern has two shares. Finishing cards already show
+    # their numerator in the neighbouring cell.
+    shares = all(r["unit"] == "%" and r.get("numerator") is not None for r in readings)
+    width = 784 / len(readings)
+    half = 39 if details else 24
+    for i, r in enumerate(readings):
+        x = 308 + width * i
+        left, right = x + 27, x + width - 27
+        mid = y - 23 if i < len(details) else y
+        s.line(x, y - half, x, y + half, "#D7E1ED")
+        label, value = _reading_text(r)
+        color = MUTED if r["label"] == "称号门槛" else "#A94F22" if r.get("delta_pct", 0) < 0 else ink
+        if shares or r.get("basis") in ("hero_median", "role_median"):
+            if shares:
+                label = label.removesuffix("占比")
+                actual = _fmt(r["numerator"], 2) + " 次"
+            else:
+                actual = _personal(r["value"], label in ("伤害", "治疗"))
+            label_width = 102 if shares else 64
+            pct_width = 106 if shares else 129
+            s.fit(left, mid, label, label_width, size=27, bold=True, anchor="lm")
+            s.fit(right - pct_width - 12, mid - 1, actual, right - left - label_width - pct_width - 24,
+                  size=30 if shares else 35, bold=True, anchor="rm")
+            s.fit(right, mid - 1, value, pct_width, size=32, color=color, bold=True, anchor="rm")
+        else:
+            text_width = min(s.width(value, 39, True) + 4, (right - left) * .53)
+            s.fit(left, mid, label, right - left - text_width - 8, size=27, minimum=18,
+                  color=INK, bold=True, anchor="lm")
+            s.fit(right, mid - 1, value, text_width, size=37, color=color, bold=True, anchor="rm")
+        if i < len(details):
+            _extra_stat(s, hero, details[i], left, right, y + 24, ink)
 
 
-def _extras(s, persona, palette, y):
-    bonus, alt = persona.get("bonus"), persona.get("alternate")
-    if not bonus and not alt:
-        return y
-    blocks = []
-    if bonus:
-        blocks.append((bonus["label"], bonus["title"], bonus["quote"], bonus["summary"], bonus["rule"]))
-    if alt:
-        hero = alt["excluded_hero"]
-        title = ("仍是" if alt["title"] == persona["title"] else "") + alt["title"]
-        blocks.append((f"假如不玩{hero}", title, alt["quote"] if title == alt["title"] else "换了英雄，你的偏好依然很鲜明。",
-                       f'按剩余 {_fmt(alt["total_hours"])} 小时重算，匹配分 {_fmt(alt["score"])}。',
-                       "四项全中  /  " + "、".join(alt["anchors"][:3])))
-    width = 503 if len(blocks) > 1 else 1026
-    for i, (label, title, quote, summary, rule) in enumerate(blocks):
-        x = 47 + i * 523
-        dark = bool(bonus) and i == 0
-        primary, secondary = ("#FFFFFF", "#C3D0E5") if dark else (INK, MUTED)
-        s.box((x, y, x + width, y + 222), NAVY if dark else "#FFFFFF", 19)
-        s.fit(x + 27, y + 20, label, width - 54, size=20, bold=True, color=palette[0] if dark else palette[2])
-        s.fit(x + 26, y + 54, title, width - 54, size=34, color=primary, bold=True)
-        s.fit(x + 27, y + 105, quote, width - 54, size=22, color=primary)
-        s.fit(x + 27, y + 149, summary, width - 54, size=18, color=secondary)
-        s.fit(x + 27, y + 178, rule, width - 54, size=18, color=secondary)
-    return y + 244
+def _kit_row(s, hero, p, ink, y):
+    _hero_mark(s, hero, y)
+    for i, axis in enumerate(p["evidence"][2:4]):
+        hit = next(h for h in axis["hits"] if h["hero"] == hero["name"])
+        example = hit["matches"][0]
+        x = 324 + i * 385
+        s.line(x, y - 24, x, y + 24, "#D7E1ED")
+        s.fit(x + 34, y - 38, example["source"], 318, size=26, bold=True)
+        s.fit(x + 34, y + 2, axis["label"] + "  /  " + example["tag"], 318, size=22, color=ink)
 
 
-def _spotlight(s, hero, palette, y):
-    """Show one skill record from the anchor without including it in the score."""
-    stat = next((r for r in hero.get("specialties", ()) if r["key"] == hero.get("spotlight_key")), None)
-    if not stat:
-        return y
-    skill = stat["skill"]["name"]
-    title = f'{hero["name"]}  /  {skill}'
-    evidence = "命中标签  ·  " + "、".join(stat["persona_tags"]) if stat["persona_tags"] else "英雄特色数据"
-    if stat.get("event"):
-        if stat["persona_tags"]:
-            title += "  /  " + stat["persona_tags"][0]
-        seconds = stat["event"]["seconds_per_event"]
-        duration = f"{_fmt(seconds / 60)} 分钟" if seconds >= 60 else f"{_fmt(seconds)} 秒"
-        evidence = f'平均约每 {duration}{stat["event"]["line"]}'
-    s.box((47, y, 1073, y + 107), "#FFFFFF", 19)
-    s.fit(75, y + 15, title, 319, size=24, bold=True, color=palette[2])
-    s.fit(75, y + 56, evidence, 319, size=20, color=MUTED)
-    s.line(417, y + 21, 417, y + 86)
-    parts = []
-    if stat.get("total") is not None:
-        parts.append("累计 " + _fmt(stat["total"], 2))
-    if stat.get("peak") is not None and not stat.get("peak_caution"):
-        parts.append("单场最多 " + _fmt(stat["peak"], 2))
-    parts.append("英雄时长 " + _fmt(hero["hours"]) + " 小时")
-    s.fit(450, y + 15, f'每 10 分钟{stat["label"]}  {_fmt(stat["per_ten"], 2)}', 593, size=25, bold=True)
-    s.fit(450, y + 56, "    ·    ".join(parts), 593, size=20, color=MUTED)
-    return y + 128
+def _explanation(s, data, p, palette, y):
+    from .explanation import card_line, explain_persona
+    story = p.get("explanation") or explain_persona(data)
+    decision = p.get("playstyle") or {}
+    _, accent, ink = palette
+    pool = story["basis"] == "pool"
+    scope = "" if pool else _scope(decision)
+    basis = None if pool else decision["evidence"][0].get("basis")
+    prefix = {"hero_median": "每 10 分钟  ·  ", "role_median": "职责雷达  ·  "}.get(basis, "")
+    s.box((0, y, WIDTH, y + 88), "#FFFFFF", 0)
+    s.box((55, y + 28, 64, y + 60), accent, 3)
+    s.fit(81, y + 43, card_line(story, decision), 950 - s.width(prefix + scope, 23),
+          size=31, bold=True, anchor="lm")
+    if prefix:
+        s.text(1065 - s.width(scope, 23), y + 44, prefix, 23, MUTED, anchor="rm")
+    if scope:
+        s.text(1065, y + 44, scope, 23, MUTED, anchor="rm")
+    y += 88
+    by_name = {h["name"]: h for h in data["heroes"]}
+    count = max(1, len(story["examples"]))
+    end = y + 144 + 102 * (count - 1)
+    s.box((0, y, WIDTH, end), "#EFF4FA", 0)
+    if pool:
+        _kit_row(s, by_name[story["examples"][0]], p, ink, y + 72)
+    elif story["basis"] == "role":
+        _proof_row(s, decision, decision["evidence"], ink, y + 72, role_only=True)
+    else:
+        votes = {v["hero"]: v for v in decision["votes"]}
+        for i, name in enumerate(story["examples"]):
+            if i:
+                s.line(54, y + 123, 1065, y + 123, "#D7E1ED")
+            readings = decision["evidence"] if name == decision["hero"] else votes[name]["evidence"]
+            hero = by_name[name]
+            details = story.get("details", {}).get(name, ())
+            center = y + (72 if count == 1 else 66 + 114 * i)
+            _proof_row(s, hero, readings, ink, center, details=details)
+    return end
+
+
+def _footer(s, data, y):
+    s.box((0, y, WIDTH, y + 114), "#EEF2F7", 0)
+    picks = data["heroes"][:3]
+    for i, hero in enumerate(picks):
+        s.portrait(hero, 54 + 66 * i, y + 28, 59)
+    if picks:
+        s.fit(67 + 66 * len(picks), y + 40, "、".join(h["name"] for h in picks),
+              428, size=25, bold=True)
+    else:
+        s.text(55, y + 40, "暂无英雄记录", 24, MUTED)
+    mode = data.get("mode_label") or MODE_NAMES.get(data.get("mode"), "生涯累计")
+    s.fit(1065, y + 40, f"{mode}    /    {_fmt(data['total_hours'])} 小时", 348,
+          size=24, color=MUTED, bold=True, anchor="ra")
+    return y + 114
 
 
 def _render_card(data):
-    """Render an offline PNG from analyze_career output, including pending states."""
-    s = _Surface()
+    """Connect the title to its most informative one or two examples."""
     p, heroes = data["persona"], data["heroes"]
-    anchor = (p.get("anchors") or [None])[0]
-    hero = next((h for h in heroes if h["name"] == anchor), heroes[0] if heroes else {"name": "？"})
+    cover = p.get("cover_hero") or (p.get("anchors") or [None])[0]
+    hero = next((h for h in heroes if h["name"] == cover), heroes[0] if heroes else {"name": "？"})
     palette = PALETTES.get(hero.get("role"), PALETTES["重装"])
+    if data.get("season_pool") and heroes:
+        from .season_render import render_season_card
+        return render_season_card(data, hero, palette)
+    s = _Surface(height=774)
     _header(s, data, p, hero, palette)
-    y = _roster(s, data, heroes, 440)
+    y = 440
     if p["status"] == "ready":
-        y = _scorecard(s, p, palette, y)
-        y = _spotlight(s, hero, palette, y)
-        y = _extras(s, p, palette, y)
+        y = _explanation(s, data, p, palette, y)
     else:
-        y += 24
-    f1 = p.get("f1")
-    if f1:
-        s.text(52, y, f'F1  /  {f1["build"]}    标签覆盖 {_pct(f1["coverage_pct"])} 时长', 18, MUTED)
-    s.text(1067, y, "时长按整小时统计  ·  角色偏好不代表实战操作或实力", 18, MUTED, anchor="ra")
-    height = y + 56
-    return s.image.crop((0, 0, WIDTH * SCALE, height * SCALE)).resize((WIDTH, height), Image.Resampling.LANCZOS)
+        y = _footer(s, data, y)
+    return s.image.resize((WIDTH, y), Image.Resampling.LANCZOS, box=(0, 0, WIDTH * SCALE, y * SCALE))
 
 
 def render_career_personality(data, *, view=None):
-    """Return a compact card, a standalone breakdown or both as one PNG."""
-    view = view or data.get("view") or "full"
+    """The concise card is the default. Drill-downs must be explicitly requested."""
+    view = view or data.get("view") or ("detail" if data.get("combat", {}).get("pinned") else "card")
     if view == "card" or not data.get("combat") or not data.get("heroes"):
-        return _render_card(data)
-    if (view == "full" and data["persona"]["status"] != "ready" and not data["statistics"]
-            and not data["combat"].get("role_radar")
-            and not any(h["specialties"] or h["radar_axes"] or h["objective_seconds"] for h in data["heroes"])):
         return _render_card(data)
     from .detail_render import render_detail
     detail = render_detail(data)

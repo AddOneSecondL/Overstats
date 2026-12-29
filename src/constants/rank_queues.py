@@ -1,6 +1,13 @@
 """Queue and role identifiers shared by Dashen season and rank-history APIs."""
 
 ROLE_LABELS = {"tank": "重装", "dps": "输出", "healer": "支援"}
+# Rank cards display open queue alongside the three hero roles.
+ROLE_ICON_FILENAMES = {
+    "tank": "tank.png",
+    "dps": "dps.png",
+    "healer": "healer.png",
+    "open": "open.png",  # Flex glyph from res/stat_icons/icons.zip (v7CB.png)
+}
 QUEUE_LABELS = {"preset": "预设职责", "open": "开放职责", "stadium": "角斗领域", "unknown": "竞技排位"}
 ROLE_GUIDS = {
     972777519512029264: "tank",

@@ -45,8 +45,12 @@ from .dashen import (
     ranking_dist2,
     season,
 )
-from .match_awards import team_strength, strength_label
-from .match_awards import compare as _compare_award, rates as _award_rates, select_awards, standout_match_keys, record_key as _award_key, grade as _award_grade, METRICS as AWARD_METRICS
+from ...match_performance import (
+    DIMENSIONS, add_carry_game, carry_points, carry_ratio as _carry_ratio,
+    display_adjustments, score_match, score_text, with_score_context,
+)
+from .match_awards import grade as _award_grade, team_strength, strength_label
+from .match_awards import rates as _award_rates, select_awards, standout_match_keys, record_key as _award_key, METRICS as AWARD_METRICS
 from .teammate_awards import accumulate_award_metrics, select_teammate_awards
 from .season_baseline import count_info_used_heroes, parse_count_info, hero_baseline, number as _baseline_number
 from .period_activity import hourly_activity, stacked_activity
@@ -913,7 +917,7 @@ async def _fetch_details(customer_token, matches, *, history=False):
     return await asyncio.gather(*(fetch_counted(match) for match in matches))
 
 
-def _find_me(detail, resolved_target):
+def _find_me(detail, resolved_target, *, roster_row=False):
     detail = _detail_root(detail)
     if not detail:
         return None, None, {}
@@ -926,9 +930,10 @@ def _find_me(detail, resolved_target):
     players = []
     for side in ("teammateList", "enemyList"):
         for player in detail.get(side) or []:
-            player = dict(player)
-            if not player.get("name") and player.get("bnetId") is not None:
-                player["name"] = name_map.get(str(player.get("bnetId")), "")
+            if not roster_row:
+                player = dict(player)
+                if not player.get("name") and player.get("bnetId") is not None:
+                    player["name"] = name_map.get(str(player.get("bnetId")), "")
             players.append((side, player))
 
     # Prefer stable identifiers over display names, which may be stale or cased differently.
@@ -1031,6 +1036,21 @@ def _champion_hero(player, hero_list=None):
     return _canonical_hero_guid(hero.get("heroGuid") or hero.get("heroId") or player.get("heroGuid"))
 
 
+def _summary_performance(match, root):
+    def role_of(player):
+        for row in (player, *(player.get("heroList") or [])):
+            if not isinstance(row, dict):
+                continue
+            for field in ("heroGuid", "heroId", "guid", "id"):
+                if row.get(field):
+                    role = _role_label(row[field])
+                    if role and role != "Unknown":
+                        return role
+        return "Unknown"
+
+    return score_match(with_score_context(root, match), role_of)
+
+
 def _build_champion_squad(matches, detail_pairs, resolved_target):
     period = {_award_key({"match": match}): match for match in matches}
     squads = defaultdict(list)
@@ -1075,24 +1095,9 @@ def _build_champion_squad(matches, detail_pairs, resolved_target):
     _, members, game_count, wins = max(candidates, key=lambda candidate: candidate[0])
     for game in wins:
         root = game["root"]
-        opponents = root.get("enemyList" if game["side"] == "teammateList" else "teammateList") or []
-        seconds = _num(root.get("gameTimeSec"))
-        players = []
-        for player in [*game["allies"], *opponents]:
-            if not isinstance(player, dict):
-                continue
-            player_id = str(player.get("bnetId") or "")
-            hero_list = root.get("heroList") if player_id == game["focus_id"] else None
-            hero = _champion_hero(player, hero_list)
-            players.append((player_id, {"role": _role_label(hero), "rates": _award_rates(player, seconds)}))
-
-        scores = []
-        for player_id, record in players:
-            if player_id in members:
-                peers = [peer for peer_id, peer in players if peer_id not in members and peer["role"] == record["role"]]
-                comparison = _compare_award(record, peers, 1, lobby=True)
-                if comparison is not None:
-                    scores.append(comparison[0])
+        performance = _summary_performance(game["match"], root)
+        scores = [performance.by_player[id(player)] for player in game["allies"]
+                  if not performance.provisional and str(player.get("bnetId")) in members]
         game["score"] = min(scores) if len(scores) == len(members) else None
 
     best = max(
@@ -1127,30 +1132,6 @@ def _update_counter(counter, key, amount=1):
         counter[str(key)] += amount
 
 
-def _calculate_period_carry_score(
-    damage=0,
-    healing=0,
-    blocked=0,
-    kill=0,
-    final_blows=0,
-    solo_kills=0,
-    assist=0,
-    healing_taken=0,
-    damage_taken=0,
-    death=0,
-):
-    return (
-        (damage + healing * 0.8 + blocked * 0.05)
-        + (kill * 100)
-        + (final_blows * 300)
-        + (solo_kills * 200)
-        + (assist * 75)
-        + (healing_taken * -0.1)
-        + (damage_taken * 0.1)
-        - (death * 300)
-    )
-
-
 def _period_rank_counts(detail_pairs, period_keys):
     observations = []
     for match, detail in detail_pairs:
@@ -1173,6 +1154,8 @@ def _representative_hero(player):
 
 
 def _build_stats(matches, detail_pairs, resolved_target):
+    # Keep the pair together across renames and changes in friendship status.
+    pair_totals = defaultdict(dict)
     stats = {
         "hero_popularity": Counter(),
         "strength_samples": [],
@@ -1193,9 +1176,9 @@ def _build_stats(matches, detail_pairs, resolved_target):
         "total_healing_taken": 0,
         "total_objective_time": 0,
         "maps": defaultdict(lambda: {"total": 0, "wins": 0}),
-        "friends": defaultdict(lambda: {"games": 0, "wins": 0, "time": 0, "score": 0, "bnet_id": "", "risk_status": None, "objective_time": 0, "deaths": 0, "damage_taken": 0, "endorse_received": 0, "heroes": set()}),
+        "friends": defaultdict(lambda: {"games": 0, "wins": 0, "time": 0, "bnet_id": "", "risk_status": None, "objective_time": 0, "deaths": 0, "damage_taken": 0, "endorse_received": 0, "heroes": set()}),
         "strangers": Counter(),
-        "stranger_details": defaultdict(lambda: {"games": 0, "wins": 0, "time": 0, "score": 0, "bnet_id": "", "risk_status": None, "objective_time": 0, "deaths": 0, "damage_taken": 0, "endorse_received": 0, "heroes": set()}),
+        "stranger_details": defaultdict(lambda: {"games": 0, "wins": 0, "time": 0, "bnet_id": "", "risk_status": None, "objective_time": 0, "deaths": 0, "damage_taken": 0, "endorse_received": 0, "heroes": set()}),
         "party": Counter(),
         "party_wins": Counter(),
         "heroes": Counter(),
@@ -1323,7 +1306,15 @@ def _build_stats(matches, detail_pairs, resolved_target):
 
         friends = {str(item) for item in (me.get("friendBnetIds") or [])}
         lobby = []
+        points = {}
+        performance = None
         if not _is_fight(match):
+            performance = _summary_performance(match, detail)
+            mode = match.get("gameMode") or match.get("game_mode") or match.get("_seasonSummaryMode") or ""
+            points = carry_points(
+                detail, lambda p: _role_label(p.get("heroGuid") or p.get("heroId")),
+                mode, match.get("matchRet"),
+            )
             for member in (detail.get("teammateList") or []) + (detail.get("enemyList") or []):
                 durations = [( _num(h.get("userTimeSec")), h.get("heroGuid") or h.get("heroId"))
                              for h in member.get("heroList") or [] if isinstance(h, dict)]
@@ -1373,13 +1364,9 @@ def _build_stats(matches, detail_pairs, resolved_target):
                         usage[_canonical_hero_guid(hero)] += seconds
             elif teammate_hero_guid:
                 usage[_canonical_hero_guid(teammate_hero_guid)] += max(1, game_time)
-            record = next((r for member, r in lobby if member is player), None)
-            if record:
-                peers = [r for member, r in lobby if member is not player and r["role"] == record["role"]]
-                comparison = _compare_award(record, peers, 1, lobby=True)
-                if comparison:
-                    contact["rated_games"] = contact.get("rated_games", 0) + 1
-                    contact["bot_games"] = contact.get("bot_games", 0) + (comparison[0] < 45 - 1e-9)
+            if performance and not performance.provisional and id(player) in performance.by_player:
+                contact["rated_games"] = contact.get("rated_games", 0) + 1
+                contact["bot_games"] = contact.get("bot_games", 0) + (performance.grade_for(player) in ("C", "D"))
             teammate_risk_status = None
             if "riskStatus" in player:
                 parsed_teammate_risk = parse_risk_status({"riskStatus": player.get("riskStatus")})
@@ -1410,57 +1397,22 @@ def _build_stats(matches, detail_pairs, resolved_target):
             stats["top3_worst"].sort(key=lambda item: item["kda"])
             stats["top3_worst"] = stats["top3_worst"][:3]
 
-            if str(player.get("bnetId")) in friends:
-                if player.get("bnetId") is not None:
-                    stats["friends"][name]["bnet_id"] = str(player.get("bnetId"))
-                if teammate_risk_status:
-                    stats["friends"][name]["risk_status"] = teammate_risk_status
-                stats["friends"][name]["games"] += 1
-                stats["friends"][name]["time"] += game_time
-                stats["friends"][name]["objective_time"] += _num(player.get("targetCompetingTime"))
-                stats["friends"][name]["deaths"] += _int(player.get("death"))
-                stats["friends"][name]["damage_taken"] += _int(player.get("damageTaken"))
-                stats["friends"][name]["endorse_received"] += len(player.get("endorserBnetIds") or [])
-                if ret == 1:
-                    stats["friends"][name]["wins"] += 1
-                stats["friends"][name]["score"] += _calculate_period_carry_score(
-                    damage=_int(player.get("heroDamage")),
-                    healing=_int(player.get("cure")),
-                    blocked=_int(player.get("resistDamage")),
-                    kill=_int(player.get("kill")),
-                    final_blows=_int(player.get("finalHit") or player.get("finalBlows")),
-                    solo_kills=_int(player.get("soloKills")),
-                    assist=_int(player.get("assist")),
-                    healing_taken=_int(player.get("healingTaken")),
-                    damage_taken=_int(player.get("damageTaken")),
-                    death=_int(player.get("death")),
-                )
-            else:
+            if player_id not in friends:
                 stats["strangers"][name] += 1
-                if player.get("bnetId") is not None:
-                    stats["stranger_details"][name]["bnet_id"] = str(player.get("bnetId"))
-                if teammate_risk_status:
-                    stats["stranger_details"][name]["risk_status"] = teammate_risk_status
-                stats["stranger_details"][name]["games"] += 1
-                stats["stranger_details"][name]["time"] += game_time
-                stats["stranger_details"][name]["objective_time"] += _num(player.get("targetCompetingTime"))
-                stats["stranger_details"][name]["deaths"] += _int(player.get("death"))
-                stats["stranger_details"][name]["damage_taken"] += _int(player.get("damageTaken"))
-                stats["stranger_details"][name]["endorse_received"] += len(player.get("endorserBnetIds") or [])
-                if ret == 1:
-                    stats["stranger_details"][name]["wins"] += 1
-                stats["stranger_details"][name]["score"] += _calculate_period_carry_score(
-                    damage=_int(player.get("heroDamage")),
-                    healing=_int(player.get("cure")),
-                    blocked=_int(player.get("resistDamage")),
-                    kill=_int(player.get("kill")),
-                    final_blows=_int(player.get("finalHit") or player.get("finalBlows")),
-                    solo_kills=_int(player.get("soloKills")),
-                    assist=_int(player.get("assist")),
-                    healing_taken=_int(player.get("healingTaken")),
-                    damage_taken=_int(player.get("damageTaken")),
-                    death=_int(player.get("death")),
-                )
+            if player_id:
+                contact["bnet_id"] = player_id
+                if player_id in points:
+                    add_carry_game(pair_totals[player_id], points, my_id, player_id)
+            if teammate_risk_status:
+                contact["risk_status"] = teammate_risk_status
+            contact["games"] += 1
+            contact["time"] += game_time
+            contact["objective_time"] += _num(player.get("targetCompetingTime"))
+            contact["deaths"] += _int(player.get("death"))
+            contact["damage_taken"] += _int(player.get("damageTaken"))
+            contact["endorse_received"] += len(player.get("endorserBnetIds") or [])
+            if ret == 1:
+                contact["wins"] += 1
 
         all_players = (detail.get("teammateList") or []) + (detail.get("enemyList") or [])
         id_to_name = {
@@ -1485,6 +1437,10 @@ def _build_stats(matches, detail_pairs, resolved_target):
             if my_bnet_id in {str(item) for item in (player.get("endorserBnetIds") or [])}:
                 stats["endorse_given"][_player_name(player, name_map)] += 1
 
+    for bucket in ("friends", "stranger_details"):
+        for contact in stats[bucket].values():
+            if not contact.get("ambiguous_id"):
+                contact.update(pair_totals.get(contact["bnet_id"], {}))
     return stats
 
 
@@ -2393,43 +2349,24 @@ def _winrate_color(wins, total):
 
 
 def _carry_color(ratio):
-    if ratio >= 100:
+    if round(ratio, 1) > 100:
         return C.ACCENT
-    if ratio > 80:
-        return C.INK
-    return C.MUTED
+    if round(ratio, 1) < 100:
+        return C.MUTED
+    return C.INK
 
 
-def _carry_baseline(stats):
-    fields = {"damage":"total_damage", "healing":"total_healing", "blocked":"total_blocked",
-              "kill":"total_kill", "final_blows":"total_final_hit", "solo_kills":"total_solo_kills",
-              "assist":"total_assist", "healing_taken":"total_healing_taken",
-              "damage_taken":"total_damage_taken", "death":"total_death"}
-    score = _calculate_period_carry_score(**{key:stats.get(value,0) for key,value in fields.items()})
-    return max(1, score / (max(1, stats.get("total_time",0)) / 600))
-
-
-def _carry_ratio(data, baseline):
-    avg_score = _num(data.get("score")) / (max(1, data.get("time",0)) / 600)
-    games = max(1, data.get("games",0))
-    # Draws are neutral; the result multiplier stays between 0.8 and 1.2.
-    net_rate = max(-1, min(1, (data.get("wins",0)-data.get("losses",0)) / games))
-    return max(0, avg_score / max(1,baseline) * 100 * (1 + .2 * net_rate))
-
-
-def _friend_recommendation(stats):
-    baseline = _carry_baseline(stats)
-
+def _friend_recommendation(strangers):
     def compatibility(item):
         name, data = item
         games = data["games"]
         # Two neutral games temper one-off results. Mutual endorsements get a bonus.
         results = (data["wins"] - data.get("losses", 0)) / (games + 2)
         endorsements = data.get("pair_endorsements", 0) + data.get("mutual_games", 0)
-        return (results + endorsements / (games + 1), games, _carry_ratio(data, baseline), name)
+        return (results + endorsements / (games + 1), games, _carry_ratio(data) or 0, name)
 
     candidates = (
-        (name, data) for name, data in stats["stranger_details"].items()
+        (name, data) for name, data in strangers.items()
         if data.get("games") and data.get("bnet_id") not in (None, "", "0")
         and not data.get("ambiguous_id") and name and name != "Unknown"
     )
@@ -2437,11 +2374,29 @@ def _friend_recommendation(stats):
 
 
 def _period_contact_rows(stats):
-    rows = []
-    for name, data in stats["friends"].items():
-        rows.append(("好友", name, data))
-    recommendation = _friend_recommendation(stats) if not rows else None
-    for name, data in stats["stranger_details"].items():
+    # The carry totals already span all aliases and party changes. Merge the
+    # corresponding table counts once, leaving per-name award statistics intact.
+    contacts = {}
+    for kind, bucket in (("好友", "friends"), ("路人", "stranger_details")):
+        for name, data in stats[bucket].items():
+            uid = data.get("bnet_id")
+            key = uid if uid and uid != "0" and not data.get("ambiguous_id") else (kind, name)
+            if key not in contacts:
+                contacts[key] = (kind, name, dict(data))
+                continue
+            merged = contacts[key][2]
+            for field in ("games", "wins", "losses", "rated_games", "bot_games", "pair_endorsements", "mutual_games"):
+                merged[field] = merged.get(field, 0) + data.get(field, 0)
+            merged["hero_usage"] = Counter(merged.get("hero_usage", {})) + Counter(data.get("hero_usage", {}))
+            if "preview_matches" in data:
+                merged["preview_matches"] = [*merged.get("preview_matches", ()), *data["preview_matches"]]
+            if not merged.get("risk_status"):
+                merged["risk_status"] = data.get("risk_status")
+
+    rows = [row for row in contacts.values() if row[0] == "好友"]
+    strangers = {name: data for kind, name, data in contacts.values() if kind == "路人"}
+    recommendation = _friend_recommendation(strangers) if not rows else None
+    for name, data in strangers.items():
         if recommendation and name == recommendation[0]:
             continue
         if data.get("games", 0) > 1:
@@ -3203,7 +3158,7 @@ def _build_period_profile_tag(stats, matches, highlights):
     if wr_val < 0.3:
         prefixes.extend(["深受ELO伤害", "被系统制裁", "心态崩了", "含泪", "一直在输", "做慈善", "破防"])
     elif wr_val < 0.45:
-        prefixes.extend(["手感冰凉", "运气不佳", "尽力局", "带不动"])
+        prefixes.extend(["手感冰凉", "运气不佳", "带不动"])
     elif wr_val > 0.7:
         prefixes.extend(["手感火热", "不可阻挡", "重拳出击", "狂虐对手", "带飞全场", "天神下凡"])
     elif wr_val > 0.55:
@@ -3565,19 +3520,27 @@ def _build_period_highlights(detail_pairs, resolved_target):
 
 def _award_record(match, detail, target, period_start):
     root = _detail_root(detail)
-    me = _resolve_me_player_detail(detail, target)
-    if not me:
+    # Score the original row, before merging the focused player's hero history.
+    _, me, _ = _find_me(root, target, roster_row=True)
+    if not me or _is_fight(match):
         return None
-    if not str(match.get("gameMode") or match.get("_seasonSummaryMode") or ""):
+    performance = _summary_performance(match, root)
+    score = performance.by_player.get(id(me))
+    if score is None:
         return None
     seconds = _num(root.get("gameTimeSec"))
-    hero = _canonical_hero_guid(me.get("heroGuid") or match.get("heroGuid"))
-    hero_list = me.get("heroList") or []
+    hero = _canonical_hero_guid(me.get("heroGuid") or me.get("heroId") or match.get("heroGuid"))
+    hero_list = detail.get("heroList") or root.get("heroList") or me.get("heroList") or []
     hero_items = sorted(hero_list, key=lambda h: _num(h.get("userTimeSec")), reverse=True)
     heroes = list(dict.fromkeys(_canonical_hero_guid(h.get("heroGuid") or h.get("heroId")) for h in hero_items))
     heroes = [h for h in heroes if h]
     if hero_items and _num(hero_items[0].get("userTimeSec")) > 0 and heroes:
-        hero = heroes[0]
+        # Equal durations must not silently switch the displayed role.
+        longest = _num(hero_items[0].get("userTimeSec"))
+        tied = {_canonical_hero_guid(h.get("heroGuid") or h.get("heroId"))
+                for h in hero_items if _num(h.get("userTimeSec")) == longest}
+        if hero not in tied:
+            hero = heroes[0]
     if hero and hero not in heroes:
         heroes.insert(0, hero)
     used_heroes = {_canonical_hero_guid(h.get("heroGuid") or h.get("heroId")) for h in hero_list}
@@ -3586,18 +3549,13 @@ def _award_record(match, detail, target, period_start):
         hero = next(iter(used_heroes))
     role = _role_label(hero)
     values = _award_rates(me, seconds)
-    if not values or role not in {"Tank", "Damage", "Support"} or _is_fight(match):
-        return None
-    peers = []
-    for player in (root.get("teammateList") or []) + (root.get("enemyList") or []):
-        if (me.get("bnetId") is not None and str(player.get("bnetId")) == str(me.get("bnetId"))) or player == me:
-            continue
-        if _role_label(player.get("heroGuid")) == role:
-            peers.append({"rates": _award_rates(player, seconds)})
     return {"match": match, "hero_guid": hero, "map_guid": match.get("mapGuid") or root.get("mapGuid"),
-             "kda": {key: me.get(key) for key in KDA_FIELDS},
-            "perk_choices": hero_choices(me, _canonical_hero_guid).get(hero, []),
-            "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "peers": peers, "seconds": seconds,
+            "kda": {key: me.get(key) for key in KDA_FIELDS},
+            "match_score": score, "grade": performance.grade_for(me),
+            "effort": id(me) in performance.effort, "provisional": performance.provisional,
+            "adjustments": performance.adjustments[id(me)],
+            "perk_choices": hero_choices(dict(me, heroList=hero_list), _canonical_hero_guid).get(hero, []),
+            "role": role, "heroes": heroes, "hero_details": hero_list, "rank_info": me.get("rankInfo") or me.get("rank_info") or match.get("rankInfo") or {}, "rates": values, "seconds": seconds,
             "result": _int(match.get("matchRet")), "timestamp": _num(match.get("beginTs")),
             "period_start": period_start, "mode": _mode_label(match),
             "single_hero": len(used_heroes) == 1 and hero in used_heroes}
@@ -3819,7 +3777,7 @@ def _award_source_text(entry):
     source = entry.get("evaluation_source", entry.get("source", "lobby"))
     count = entry.get("sample_count",0)
     return {
-        "lobby": f"本场同职责 {count} 人参照",
+        "match": "对位基准 100 分，加上三项贡献的分差",
         "session": f"本次同英雄同模式 {count} 场参照",
         "season": f"个人赛季同英雄同模式 · {count} 场",
         "history": f"此前同英雄同模式 {count} 场参照",
@@ -3901,6 +3859,25 @@ def _draw_award_evidence_bar(draw, x, y, width, label, evidence, color):
     draw.text((x + width - 12, center), detail, font=detail_font, fill=C.TEXT, anchor="rm")
 
 
+def _draw_score_adjustments(draw, x, y, width, adjustments):
+    # All three bars use the same point scale, with zero at the center.
+    labels = ("持续贡献", "团战贡献", "防护与目标")
+    scale = max(limit for limit, _ in DIMENSIONS)
+    start, end = x + 116, x + width - 98
+    center = (start + end) // 2
+    for index, (label, delta) in enumerate(zip(labels, adjustments)):
+        mid = y + 13 + index * 33
+        draw.text((x, mid), label, font=_load_font(14, bold=True), fill=C.TEXT, anchor="lm")
+        draw.rounded_rectangle((start, mid - 4, end, mid + 4), radius=4, fill=tinted(C.INK, .10))
+        color = C.WIN if delta >= 0 else C.LOSS
+        offset = round((end - center) * delta / scale)
+        if offset:
+            a, b = sorted((center, center + offset))
+            draw.rounded_rectangle((a, mid - 4, b, mid + 4), radius=min(4, abs(offset) // 2), fill=color)
+        draw.line((center, mid - 7, center, mid + 7), fill=C.MUTED, width=1)
+        draw.text((x + width, mid), f"{delta:+.1f} 分", font=_load_font(15, bold=True), fill=color, anchor="rm")
+
+
 async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     x,y,right,bottom = box
     color = C.TEAL if breakthrough else C.DRAW
@@ -3914,12 +3891,14 @@ async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     _card(draw, box, title)
     if entry is None:
         draw.text((x+40,y+72),"暂无足够数据进行评选",font=_load_font(22,bold=True),fill=color)
-        draw.text((x+40,y+110),"需至少 3 分钟及包含死亡的三项有效指标",font=_load_font(16),fill=C.MUTED)
+        draw.text((x+40,y+110),"需满 3 分钟，且双方阵容和统计完整",font=_load_font(16),fill=C.MUTED)
         return
     hero = entry["hero_guid"]
     if preview_regions.get() is not None:
         _preview_region(box, title, {"英雄": _hero_name(hero), "地图": _map_name(entry["map_guid"]),
                                     "时长": _fmt_time(entry.get("seconds")),
+                                    "对位分": score_text(entry.get("match_score")), "评级": entry.get("grade", "—"),
+                                    "尽力局": "是" if entry.get("effort") else "否",
                                     "模式": mode_label(entry.get("match") or {})}, matches=[entry.get("match")])
     banner = (x+16,y+58,right-16,y+226)
     if not await _paste_remote_cover(canvas,banner,_map_icon_url(entry["map_guid"]),radius=RADIUS_TILE,tint=None,scrim=C.AWARD_SCRIM):
@@ -3941,21 +3920,31 @@ async def _draw_award_card(canvas, draw, box, title, entry, breakthrough=False):
     draw.text((x+171,y+146),map_name,font=_load_font(16),fill=C.TEXT)
     draw.text((x+32,y+190),f'{dt:%m-%d %H:%M} · {_fmt_time(entry["seconds"])} · {result}',font=_load_font(15),fill=result_color)
     grade_font = draw.numeric_font(64) or _load_font(56,bold=True)
-    draw.text((right-74,y+142),_award_grade(entry["score"]),font=grade_font,fill=color,anchor="mm")
-    draw.text((right-74,y+194),"综合评价",font=_load_font(13),fill=C.TEXT,anchor="ma")
+    # A breakthrough ranks improvement, but the visible grade still describes this game.
+    label, grade_color = _performance_style(entry)
+    draw.text((right-74,y+142),label,font=grade_font,fill=grade_color,anchor="mm")
+    draw.text((right-74,y+194),f"对位 {score_text(entry.get('match_score'))}",font=_load_font(13),fill=C.TEXT,anchor="ma")
+    if entry.get("effort"):
+        draw.text((right-49, y+115), "*", font=draw.numeric_font(31) or _load_font(28, bold=True),
+                  fill=C.DRAW, anchor="mt")
     heroes = [h for h in entry.get("heroes",[hero]) if h != hero]
     draw.text((x+32,y+246),"本局还使用" if heroes else "本局主英雄",font=_load_font(13),fill=C.MUTED)
     for i,h in enumerate((heroes or [hero])[:3]):
         await _paste_summary_hero(canvas,draw,h,(x+122+i*36,y+238,32,32))
     if len(heroes)>3:
         draw.text((x+234,y+246),f"+{len(heroes)-3}",font=_load_font(13),fill=color)
-    feature_rows = entry.get("feature_evidence",[])[:2]
+    show_score = entry.get("source") in {"match", "spotlight"}
+    feature_rows = [] if show_score else entry.get("feature_evidence", [])[:2]
     await _draw_perk_choices(canvas, draw, PERK_CATALOG.resolve(hero, entry.get("perk_choices") or []),
                             x+284, y+242, right-x-316)
-    evidence = [*feature_rows, *entry["evidence"][:3 - len(feature_rows)]]
-    for index, row in enumerate(evidence):
-        label = row.get("label") or AWARD_METRICS[row["key"]][0]
-        _draw_award_evidence_bar(draw, x + 32, y + 281 + index * 33, right - x - 64, label, row, color)
+    if show_score:
+        deltas = display_adjustments(entry["match_score"], entry["adjustments"])
+        _draw_score_adjustments(draw, x + 32, y + 281, right - x - 64, deltas)
+    else:
+        evidence = [*feature_rows, *entry["evidence"][:3 - len(feature_rows)]]
+        for index, row in enumerate(evidence):
+            label = row.get("label") or AWARD_METRICS[row["key"]][0]
+            _draw_award_evidence_bar(draw, x + 32, y + 281 + index * 33, right - x - 64, label, row, color)
     draw.line((x+32,bottom-54,right-32,bottom-54),fill=C.HAIRLINE,width=1)
     draw.text((x+32,bottom-42),_award_source_text(entry),font=_load_font(13),fill=C.MUTED)
     if feature_rows:
@@ -3990,20 +3979,14 @@ def _draw_summary_rank(canvas, draw, rank_info, x, y, size=18, font_size=None, a
 def _performance_style(entry):
     if not entry:
         return "—", (90,109,133)
-    grade=_award_grade(entry["score"])
-    return grade, C.GRADE_COLORS[grade]
+    grade = entry.get("grade", _award_grade(entry.get("match_score", entry.get("score"))))
+    return grade, C.GRADE_COLORS.get(grade, C.FAINT)
 
 
 def _human_ratio(entries):
-    valid = {}
-    for entry in entries:
-        score = _baseline_number(entry.get("score"))
-        if score is None:
-            continue
-        bonus = {1: 100, 0: 50}.get(entry.get("result"), 0)
-        valid[_award_key(entry)] = (score - .05 * bonus) / .95
-    human = sum(value >= 45 - 1e-9 for value in valid.values())
-    return human, len(valid)
+    valid = {_award_key(entry): entry["score"] for entry in entries
+             if not entry.get("provisional") and entry.get("score") is not None}
+    return sum(_award_grade(score) in ("S", "A", "B") for score in valid.values()), len(valid)
 
 
 def _draw_human_glyph(draw, x, y, size, color):
@@ -4040,7 +4023,7 @@ async def _draw_omnic_portrait(canvas, draw, bot_share, x, y, size):
 async def _draw_human_ratio(canvas, draw, entries, total, x, y, w):
     human, count = _human_ratio(entries)
     draw.text((x,y), "你是人类吗？", font=_load_font(17,bold=True), fill=C.INK)
-    coverage = f"已评价 {count}/{total} 场"
+    coverage = f"有效 {count}/{total} 场"
     draw.text((x+w,y+4),coverage,font=_load_font(12),fill=C.MUTED,anchor="ra")
     top,height=y+28,60
     center=top+height//2
@@ -4267,6 +4250,7 @@ def _draw_streak_ribbons(draw,matches,x,y):
 async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,strength_samples=()):
     x,y,right,bottom=box
     _card(draw,box,"对局时间线")
+    draw.text((x+448,y+22), "* 尽力局", font=_load_font(13, bold=True), fill=C.DRAW)
     _draw_mode_badge(draw,right-176,y+19,{"gameMode":"QuickPlay"},canvas=canvas)
     _draw_mode_badge(draw,right-92,y+19,{"gameMode":"Sport"},canvas=canvas)
     for i,(label,color) in enumerate(C.GRADE_COLORS.items()):
@@ -4310,6 +4294,10 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
         if preview_regions.get() is not None:
             fields = {"开始时间": _int(match.get("beginTs")) // 1000,
                       "模式": mode_label(match), "英雄": _hero_name(hero)}
+            if entry:
+                fields.update({"评级": label,
+                               "尽力局": "是" if entry.get("effort") else "否",
+                               "数据": "仅供参考" if entry.get("provisional") else "完整"})
             if any(v is not None for v in values):
                 fields["击杀 / 助攻 / 死亡"] = " / ".join(str(_int(v)) if v is not None else "–" for v in values)
             if match.get("matchId"):
@@ -4321,6 +4309,12 @@ async def _draw_match_timeline(canvas,draw,box,matches,streak_text,awards=None,s
             font = _fit_text_font(draw, kda, tile_right-32-kda_x, 14, 8, bold=False)
             draw.text((kda_x,top+106),kda,font=font,fill=C.TEXT)
         draw.text((tile_right-10,top+102),label,font=draw.numeric_font(24) or _load_font(20,bold=True),fill=border,anchor="ra")
+        if entry and entry.get("effort"):
+            draw.text((tile_right-8, top+99), "*", font=draw.numeric_font(15) or _load_font(13, bold=True),
+                      fill=C.DRAW, anchor="mt")
+        elif entry and entry.get("provisional"):
+            draw.rounded_rectangle((left+65, top+8, left+102, top+31), radius=RADIUS_CHIP, fill=C.CHIP)
+            draw.text((left+84, top+19), "参考", font=_load_font(11), fill=C.CHIP_TEXT, anchor="mm")
         draw.text((left+10,top+133),f'{dt:%m/%d}',font=_load_font(12),fill=C.MUTED)
         if _is_comp(match):
             _draw_summary_rank(
@@ -5267,12 +5261,12 @@ async def _render_period_image(
     _render_step("MAP_CARD_DONE", extra=f"map_rows={len(map_rows)}")
 
     _card(draw, (right_x, team_y1, page_right - 1, team_y1 + team_card_h - 1), "组队")
-    games_x, rate_x, carry_x = right_end - 214, right_end - 112, right_end - 10
+    games_x, rate_x, carry_x = right_end - 238, right_end - 164, right_end - 10
     header_font = _load_font(13, bold=True)
     draw.text((right_inner + 8, team_y1 + card_head), "同玩ID", font=header_font, fill=C.FAINT)
     draw.text((games_x, team_y1 + card_head), "局数", font=header_font, fill=C.FAINT, anchor="ra")
     draw.text((rate_x, team_y1 + card_head), "胜率", font=header_font, fill=C.FAINT, anchor="ra")
-    draw.text((carry_x, team_y1 + card_head), "带飞指数", font=header_font, fill=C.FAINT, anchor="ra")
+    draw.text((carry_x, team_y1 + card_head), "带飞指数（有效局）", font=header_font, fill=C.FAINT, anchor="ra")
     team_table_y = team_y1 + card_head + 26
     if contact_rows:
         for idx, (kind, name, data) in enumerate(contact_rows):
@@ -5338,9 +5332,10 @@ async def _render_period_image(
             wins = data.get("wins", 0)
             if preview_regions.get() is not None:
                 _preview_region((right_inner, row_y, right_end, row_y + row_h), str(name),
-                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games)},
+                                {"关系": kind, "同玩": games, "胜场": wins, "胜率": _fmt_pct(wins, games),
+                                 "带飞有效场次": data.get("carry_games", 0)},
                                 matches=data.get("preview_matches", ()))
-            carry_ratio = _carry_ratio(data, _carry_baseline(stats))
+            carry_ratio = _carry_ratio(data)
             rated = data.get("rated_games", 0)
             if rated:
                 bots = data["bot_games"]
@@ -5350,7 +5345,9 @@ async def _render_period_image(
             value_font = _load_font(15, bold=True)
             draw.text((games_x, center_y), str(games), font=value_font, fill=C.INK, anchor="rm")
             draw.text((rate_x, center_y), _fmt_pct(wins, games), font=value_font, fill=_summary_winrate_color(games, wins), anchor="rm")
-            draw.text((carry_x, center_y), f"{carry_ratio:.0f}%" if carry_ratio is not None else "—", font=value_font, fill=_carry_color(carry_ratio) if carry_ratio is not None else C.FAINT, anchor="rm")
+            carry_text = f"{carry_ratio:.1f}% ({data['carry_games']})" if carry_ratio is not None else "—"
+            draw.text((carry_x, center_y), carry_text, font=value_font,
+                      fill=_carry_color(carry_ratio) if carry_ratio is not None else C.FAINT, anchor="rm")
     else:
         draw.text((right_inner + 8, team_table_y + 4), "这段时间像个孤狼。", font=_load_font(16), fill=C.MUTED)
 

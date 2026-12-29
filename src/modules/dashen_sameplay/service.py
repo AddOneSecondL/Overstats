@@ -14,7 +14,6 @@ try:
     from overstats.src.modules.dashen_match.enhanced_render import (
         build_target_hero_icons,
         decorate_rendered_image_header,
-        map_icon_image_for_match,
         map_name_for_match,
         render_all_players_waterfall,
         render_analysis_report,
@@ -34,7 +33,6 @@ except ModuleNotFoundError:
     from src.modules.dashen_match.enhanced_render import (
         build_target_hero_icons,
         decorate_rendered_image_header,
-        map_icon_image_for_match,
         map_name_for_match,
         render_all_players_waterfall,
         render_analysis_report,
@@ -396,6 +394,7 @@ class DashenSameplayModule:
             if all_player_details:
                 waterfall_image = render_all_players_waterfall(
                     all_player_details,
+                    match_data=detail_root,
                     match_game_time_sec=detail_root.get("gameTimeSec"),
                 )
                 waterfall_header_kwargs: Dict[str, Any] = {
@@ -428,9 +427,13 @@ class DashenSameplayModule:
                         )
                         analysis_image = render_analysis_report(
                             json_data,
-                            target_hero_images=build_target_hero_icons(focus_detail.get("heroList") or [], size=40),
+                            match_data=detail_root,
+                            target_hero_images=build_target_hero_icons(focus_detail.get("heroList") or [], size=64),
+                            player_name=focus_player.display_name,
+                            player_card={"icon": focus_detail.get("icon"), "level": focus_detail.get("appreciation_level")},
+                            bnet_id=focus_player.bnet_id,
+                            risk_status=focus_player.risk_status,
                             map_name=map_name_for_match(detail_root),
-                            map_icon_img=map_icon_image_for_match(detail_root),
                             match_result=self.match_module._match_result_text(detail_root),
                             footer_source=analysis.get("footer_source"),
                         )

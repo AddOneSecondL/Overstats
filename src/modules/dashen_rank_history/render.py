@@ -30,6 +30,7 @@ except ModuleNotFoundError:
     from src.modules.font_resolver import load_font, resolve_resource_dir
     from src.modules.risk_status import draw_risk_status_badge
 
+from ...constants.rank_queues import ROLE_ICON_FILENAMES
 from ..dashen_summary.runtime.summary_style import C, RADIUS_CARD, RADIUS_TILE, mix, themed, vertical_scrim
 from ..dashen_summary.runtime.summary_typography import SmoothDraw, smooth_mask
 from .requests import fight_payload_has_content, payload_data, sport_payload_has_content
@@ -54,11 +55,6 @@ ROLE_LABELS = {
     "dps": "输出",
     "healer": "支援",
     "open": "开放",
-}
-ROLE_ICON_FILENAMES = {
-    "tank": "tank.png",
-    "dps": "dps.png",
-    "healer": "healer.png",
 }
 
 

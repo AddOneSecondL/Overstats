@@ -4,12 +4,11 @@ from __future__ import annotations
 from collections import defaultdict
 from math import fsum, isclose
 
-from .averages import MIN_COMPARE, MIN_TYPICAL_SECONDS, SAMPLE_SCOPE
 from .mechanics import load_f1
+from .playstyle import MIN_HOURS, apply_playstyle
 from .specialties import relative_delta
 from .titles import EVENT_LINES
 
-MIN_HOURS = 5
 MIN_GAP = 10
 
 # Group only tags that describe an actual property of the ability.
@@ -288,17 +287,8 @@ def analyze_combat(heroes, statistics, persona, total, focus=None):
         h["measured"] = _measured(h, groups[h["name"]], persona["status"] == "ready")
         h["spotlight_key"] = _specialty_context(h, groups[h["name"]])
         h["benchmark_split"] = _benchmark_split(h, groups[h["name"]])
-    primary = focus or (persona.get("anchors") or [h["name"] for h in heroes[:1]] or [None])[0]
-    # List all heroes in JSON. The image uses a pinned hero or three most relevant ones.
-    featured = [primary] if focus else list(dict.fromkeys([primary] + [h["name"] for h in heroes]))[:3]
-    featured = [name for name in featured if name]
-    main = next((h for h in heroes if h["name"] == primary), None)
     return {
-        "focus": primary, "featured": featured, "pinned": bool(focus),
-        "measured": main["measured"] if main else None,
-        "rollup": comparison_rollup(heroes, statistics), "tempo": _tempo(main, heroes, groups),
-        "sample": {"status": "not_requested", "scope": SAMPLE_SCOPE, "min_compare": MIN_COMPARE,
-                   "min_hero_median_seconds": MIN_TYPICAL_SECONDS},
+        "focus": focus, "pinned": bool(focus), "rollup": comparison_rollup(heroes, statistics),
         "coverage": {
             "specialty_hours": sum(h["hours"] for h in heroes if h["specialties"]),
             "per_ten_hours": sum(h["hours"] for h in heroes if any(
@@ -306,3 +296,26 @@ def analyze_combat(heroes, statistics, persona, total, focus=None):
             "total_hours": total,
         },
     }
+
+
+def finalize_persona(data):
+    """The selected hero may change the drill-down, never the main decision."""
+    apply_playstyle(data)
+    if data.get("scope") == "season":
+        from .season_pool import apply_season_pool
+        apply_season_pool(data)
+    combat, heroes = data["combat"], data["heroes"]
+    primary = combat["focus"] if combat["pinned"] else data["persona"].get("cover_hero")
+    if not primary and heroes:
+        primary = heroes[0]["name"]
+    main = next((h for h in heroes if h["name"] == primary), None)
+    names = [primary] if primary else []
+    if not combat["pinned"] and data.get("season_pool"):
+        names = data["season_pool"]["examples"]
+    elif not combat["pinned"]:
+        names.extend(h["name"] for h in heroes if h["name"] != primary)
+    groups = defaultdict(list)
+    for row in data["statistics"]:
+        groups[row["hero"]].append(row)
+    combat.update(focus=primary, featured=names[:3], measured=main["measured"] if main else None,
+                  tempo=_tempo(main, heroes, groups))

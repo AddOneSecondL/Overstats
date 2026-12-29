@@ -11,7 +11,7 @@ from statistics import fmean
 from tempfile import NamedTemporaryFile
 
 from curl_cffi.requests import AsyncSession
-from .enhanced_render import performance_score
+from .enhanced_render import match_performance
 from .render import _find_map, _load_ow_config, _resolve_player_hero
 
 _CACHE_DIR = Path(__file__).resolve().parents[3] / "cache" / "nexon"
@@ -158,9 +158,9 @@ def _current_map(config, match, source):
     return canonical.get("id"), name
 
 
-def _select_team(players, config, coef):
+def _select_team(players, config, scores):
     slots = {"tank": 1, "dps": 2, "healer": 2}
-    ranked = sorted(players, key=lambda p: performance_score(p, coef), reverse=True) if len(players) > 5 else players
+    ranked = sorted(players, key=lambda p: scores.get(id(p), -1), reverse=True) if len(players) > 5 else players
     selected, spare, seen = [], [], set()
     for player in ranked:
         hero = _resolve_player_hero(config, player)
@@ -192,8 +192,8 @@ def _prepare_teams(match, config, source):
     if six:
         prefix = "推定 " if inferred else ""
         notes.append(prefix + "6v6 转 5v5：按 1 坦 2 输出 2 辅助，超员位取高分。")
-    coef = max(1, float(match.get("gameTimeSec") or 600)) / 600
-    teams = [_select_team(team, config, coef) for team in rosters]
+    scores = match_performance(match, config).by_player if any(len(t) > 5 for t in rosters) else {}
+    teams = [_select_team(team, config, scores) for team in rosters]
     if any(len(team) < 5 for team in teams):
         notes.append(f"去重后可识别英雄不足，按我方 {len(teams[0])} 人、敌方 {len(teams[1])} 人估算。")
     return teams, notes

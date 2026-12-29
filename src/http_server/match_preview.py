@@ -2,8 +2,10 @@
 import asyncio
 from dataclasses import replace
 import base64
+import logging
 import math
 import re
+import time
 
 from ..modules.stat_icons import stat_icon_key, stat_icon_png
 from ..modules.errors import ModuleError
@@ -144,10 +146,12 @@ async def _load_match(body, *, client, role, name):
         return {"ok": False, "message": "请检查对局编号"}
     module = matches.DashenMatchModule(api_client=client)
     report("正在读取玩家信息", 1)
+    card = {}
     if client is not None:
         query = DashenMatchQuery(customer_token="local-self-" + role)
         try:
-            card = (await client.query_card(query.customer_token)).get("data") or {}
+            data = (await client.query_card(query.customer_token)).get("data")
+            card = data if isinstance(data, dict) else {}
             name = card.get("name") or name
             role = str(card.get("bnetId") or role)
         except Exception:
@@ -198,14 +202,28 @@ async def _load_match(body, *, client, role, name):
     focus = module._find_focus_player(root, **identity)
     heroes = root.get("heroList") or focus.get("heroList") or []
     personal = {"heroList": heroes, "rankInfo": focus.get("rankInfo") or {}}
+
+    async def load_render_card():
+        if client is None:
+            data = (await module._try_fetch_player_card(query.customer_token)).get("data")
+            return data if isinstance(data, dict) else {}
+        if card.get("icon"):
+            # Own-account queries bypass the shared player cache.
+            try:
+                await client.get_icon(card["icon"])
+            except Exception:
+                pass  # The name and appreciation level still work without a portrait.
+        return card
+
     if review:
         if detail.match_kind == "fight":
             return {"ok": False, "message": "角斗领域暂不支持 AI 锐评"}
         if not focus:
             return {"ok": False, "message": "未识别到本场玩家，无法生成个人锐评"}
         report("正在分析双方表现", 6)
+        anonymous = _review_data(root, focus)
         analysis = await module._build_ai_analysis(
-            match_data=_review_data(root, focus), target_id="本人",
+            match_data=anonymous, target_id="本人",
             all_player_details=[dict(personal, name="本人", team_type="teammate")],
         )
         data = analysis.get("json") or {}
@@ -215,19 +233,47 @@ async def _load_match(body, *, client, role, name):
         parts = [[k, v] for k, v in sections if isinstance(v, str) and v.strip()]
         if not parts or data.get("error"):
             return {"ok": False, "message": "锐评暂不可用，请检查服务端 AI 配置或稍后重试"}
-        return {"ok": True, "sections": parts}
+        # Keep the text view available even when artwork is unavailable. Player
+        # identity is added locally only after the anonymous model request.
+        result = {"ok": True, "sections": parts}
+        report("正在绘制锐评战报", 7)
+        profile = await load_render_card()
+
+        def render_review():
+            review_data = dict(data, generated_at=time.strftime("%Y-%m-%d %H:%M"), has_ai=True)
+            review_data.pop("lineup", None)  # Only the bot fetches verified Nexon comparisons.
+            return _image(matches.render_analysis_report(
+                review_data,
+                match_data=anonymous,
+                player_card=profile,
+                player_name=matches._safe_display_identity(profile.get("name")) or focus.get("name") or "本人",
+                target_hero_images=matches.build_target_hero_icons(heroes, size=64),
+                map_name=matches.map_name_for_match(root),
+                match_result=module._match_result_text(root),
+                footer_source=analysis.get("footer_source"),
+            ))
+
+        try:
+            result["review"] = await asyncio.to_thread(render_review)
+        except Exception as exc:
+            logging.getLogger("overstats").warning("Review image unavailable (%s)", type(exc).__name__)
+        return result
 
     from ..client.apiclient import dashen_api_client
     recorder = dashen_api_client.match_detail_recorder
     if recorder and heroes and detail.match_kind == "normal":
         await recorder.flush()
 
+    if heroes:
+        card = await load_render_card()
+
     def render():
         regions = {"board": [], "personal": []}
         board = matches.render_match_detail(root, source_match=root, regions=regions["board"], **identity)
         player = matches.render_player_hero_detail(
-            focus.get("name") or name or "本场玩家", personal,
+            matches._safe_display_identity(card.get("name")) or focus.get("name") or name or "本场玩家", personal,
             match_game_time_sec=root.get("gameTimeSec"), regions=regions["personal"],
+            player_card=card, map_guid=root.get("mapGuid"),
         ) if heroes else None
         ai_ready = bool(str(getattr(matches.app_config, "ANALYSIS_BASE_URL", "") or "").strip()
                         and matches._sanitize_api_key(getattr(matches.app_config, "ANALYSIS_API_KEY", "")))

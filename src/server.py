@@ -432,15 +432,14 @@ class OverstatsCoreService:
     async def handle_career_personality(self, payload, *, render=False):
         from .modules.career_personality import CareerPersonalityQuery, career_personality_module
 
-        if payload.get("season") not in (None, "", "total"):
-            raise ModuleError(error="unsupported_career_season", message="生涯人格仅支持累计数据，请省略 season。", status_code=400)
         query = CareerPersonalityQuery(
             player=str(payload.get("player") or payload.get("player1") or payload.get("bnetID")
                        or payload.get("bnet_id") or payload.get("bnetId") or payload.get("battle_tag")
                        or payload.get("bnet_name") or payload.get("target") or ""),
             mode=str(payload.get("mode") or "quick"),
             hero=str(payload.get("hero") or ""),
-            view=str(payload.get("view") or "full"),
+            view=str(payload.get("view") or ""),
+            season=payload.get("season"),
             xcxtoken=str(payload.get("xcxtoken") or payload.get("xcxToken") or ""),
         )
 

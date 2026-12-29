@@ -2,6 +2,8 @@
 from math import isfinite
 from statistics import mean
 
+from ...match_performance import grade as grade
+
 METRICS = {
     "finalHit": ("最后一击", 1), "heroDamage": ("伤害", 1),
     "death": ("死亡", -1), "cure": ("治疗", 1),
@@ -120,26 +122,17 @@ def strength_label(own, imbalance):
     return "全面溃败"
 
 
-def performance_with_result(performance, result):
-    return .95 * performance + .05 * {1: 100, 0: 50}.get(result, 0)
-
-
-def grade(score):
-    if score is None:
-        return "—"
-    return "S" if score >= 65 else "A" if score >= 57 else "B" if score >= 45 else "C" if score >= 35 else "D"
-
-
 def standout_match_keys(evaluated):
     """Reserve rainbow borders for exceptional scores in this report."""
-    scores = {record_key(entry): entry["score"] for entry in evaluated}
+    scores = {record_key(entry): entry["score"] for entry in evaluated
+              if not entry.get("provisional") and entry.get("score") is not None}
     if not scores:
         return set()
     ordered = sorted(scores.values(), reverse=True)
     limit = max(1, len(ordered) // 25)
     cutoff = ordered[limit] if len(ordered) > limit else float("-inf")
     # A tie across the quota boundary has no unique standout.
-    return {key for key, score in scores.items() if score >= 75 and score > cutoff}
+    return {key for key, score in scores.items() if score >= 135 and score > cutoff}
 
 
 def compare_season(record):
@@ -181,22 +174,16 @@ def select_awards(records, history):
     best, breakthrough, session_progress = None, None, None
     evaluated = []
     for record in records:
-        references, source = record["peers"], "lobby"
-        result = compare(record, references, 1, lobby=True)
-        if result is None:
-            references, source, result = [], "season", compare_season(record)
-        if result is None:
-            references = [r for r in records if r is not record and r["hero_guid"] == record["hero_guid"]
-                          and r["mode"] == record["mode"] and r.get("single_hero") and record.get("single_hero")]
-            source, result = "session", compare(record, references, 2)
-        if result:
-            performance, evidence = result
-            score = performance_with_result(performance, record["result"])
-            candidate = dict(record, score=score, evidence=evidence, sample_count=(record.get("season_baseline") or {}).get("sample_count",0) if source=="season" else len(references), source=source)
-            evaluated.append(candidate)
-            priority = {"lobby": 2, "season": 1, "session": 0}
-            if best is None or (priority[source], score) > (priority[best["source"]], best["score"]):
-                best = candidate
+        # History can explain a breakthrough, never replace the match score.
+        score = record.get("match_score")
+        if score is None:
+            continue
+        candidate = dict(record, score=score, source="match")
+        evaluated.append(candidate)
+        if record.get("provisional"):
+            continue
+        if best is None or score > best["score"]:
+            best = candidate
         if not record.get("single_hero"):
             continue
         refs = [r for r in history if r.get("single_hero") and r["hero_guid"] == record["hero_guid"]

@@ -5,6 +5,7 @@ import asyncio
 from collections import defaultdict
 import sqlite3
 
+from .combat import finalize_persona
 from .specialties import clean_label, positive_or_zero, relative_delta
 
 CORE_IDS = {
@@ -16,6 +17,11 @@ MIN_COMPARE = 5
 DURATION_ID = "603482350067646497"  # 累计游戏时间 is recorded in seconds, unscaled.
 MIN_TYPICAL_SECONDS = 180
 SAMPLE_SCOPE = "本地同英雄匿名记录的算术均值，混合模式、赛季和段位。样本数为记录条数。"
+
+
+def sample_info():
+    return {"status": "not_requested", "scope": SAMPLE_SCOPE, "min_compare": MIN_COMPARE,
+            "min_hero_median_seconds": MIN_TYPICAL_SECONDS}
 
 
 def skill_contrast(hero):
@@ -63,7 +69,7 @@ def _index(config):
     return {k: next(iter(v)) for k, v in labels.items() if len(v) == 1}
 
 
-def _load(heroes, statistics, db=None, config=None):
+def _load(heroes, statistics, db=None, config=None, decision=None):
     if db is None:
         from ...db.match_stats import IDPoolDB
         db = IDPoolDB()
@@ -71,13 +77,22 @@ def _load(heroes, statistics, db=None, config=None):
         from ..query_tool import read_query_tool
         config = read_query_tool(default={})
     mapping = _index(config)
+    summaries = db.get_hero_stat_means(
+        [h["style"].get("hero_id") for h in heroes if h["tagged"] and not h["role_mismatch"]])
+    results = _match(heroes, statistics, mapping, summaries)
+    if decision is not None:
+        # A pinned detail may contain one extra hero's measurements. Resolve the
+        # unpinned voters from the same database snapshot.
+        results.extend(_match(decision["heroes"], decision["statistics"], mapping, summaries))
+    return results
+
+
+def _match(heroes, statistics, mapping, summaries):
     general = defaultdict(list)
     for row in statistics:
         if row["axis"] in CORE_IDS and row["personal"] is not None:
             general[row["hero"]].append((CORE_IDS[row["axis"]], row["personal"], row))
     results = []
-    summaries = db.get_hero_stat_means(
-        [h["style"].get("hero_id") for h in heroes if h["tagged"] and not h["role_mismatch"]])
     for hero in heroes:
         guid = hero["style"].get("hero_id")
         if not guid or hero["role_mismatch"]:
@@ -116,9 +131,10 @@ def _load(heroes, statistics, db=None, config=None):
     return results
 
 
-async def attach_means(data, *, db=None, config=None, enabled=None):
+async def attach_means(data, *, db=None, config=None, enabled=None, decision=None):
     """Keep optional DB access outside pure analysis and off the event loop."""
     info = data["combat"]["sample"]
+    refresh = bool(info.get("specialty_compared"))
     info.update(means=0, compared=0, specialty_compared=0, examples=[])
     for row in data["statistics"]:
         row.pop("sample_mean", None)
@@ -126,6 +142,8 @@ async def attach_means(data, *, db=None, config=None, enabled=None):
         hero["skill_contrast"] = None
         for row in hero["specialties"]:
             row.pop("sample_mean", None)
+    if refresh:
+        finalize_persona(data)
     if data.get("is_demo"):
         info["status"] = "demo"
         return
@@ -148,7 +166,7 @@ async def attach_means(data, *, db=None, config=None, enabled=None):
         return
     try:
         results = await asyncio.wait_for(asyncio.to_thread(_load, data["heroes"], data["statistics"],
-                                                          db, config), timeout=3)
+                                                          db, config, decision), timeout=3)
     except (TimeoutError, OSError, RuntimeError, KeyError, TypeError, ValueError, AttributeError, sqlite3.Error):
         # An unavailable optional comparison must not hide the player's own career.
         info["status"] = "unavailable"
@@ -157,9 +175,13 @@ async def attach_means(data, *, db=None, config=None, enabled=None):
         row["sample_mean"] = mean
     for hero in data["heroes"]:
         hero["skill_contrast"] = skill_contrast(hero)
-    info.update(status=("available" if any(m["value"] is not None for _, m in results)
-                        else "suppressed" if results else "missing"),
+    if any(h["skill_contrast"] for h in data["heroes"]):
+        finalize_persona(decision if decision is not None else data)
+    means = [r["sample_mean"] for r in data["statistics"] if "sample_mean" in r]
+    means.extend(r["sample_mean"] for h in data["heroes"] for r in h["specialties"] if "sample_mean" in r)
+    info.update(status=("available" if any(m["value"] is not None for m in means)
+                        else "suppressed" if means else "missing"),
                 examples=_skill_examples(data),
                 specialty_compared=sum((h["skill_contrast"] or {}).get("compared_count", 0) for h in data["heroes"]),
-                compared=sum(m["delta_pct"] is not None for _, m in results),
-                means=sum(m["value"] is not None for _, m in results))
+                compared=sum(m["delta_pct"] is not None for m in means),
+                means=sum(m["value"] is not None for m in means))

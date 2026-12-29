@@ -14,7 +14,7 @@ from ...constants.ranks import (
     RAW_RANK_ID_TO_NAME, display_rank_label, get_rank_name, get_rank_score, get_rank_sub_tier,
     is_unranked_placeholder, rank_name_cn, rank_name_to_icon_level, raw_rank_score_parts, stadium_rank,
 )
-from ...constants.rank_queues import QUEUE_LABELS, RANK_QUEUE_ORDER, ROLE_LABELS, queue_mode
+from ...constants.rank_queues import QUEUE_LABELS, RANK_QUEUE_ORDER, ROLE_ICON_FILENAMES, ROLE_LABELS, queue_mode
 from ..dashen_promo import append_dashen_promo
 from .engine import _load_runtime
 from .season_report import HIGHLIGHT_TYPES, RESOURCE_DIR, fmt, mapping, mode_name, rows
@@ -40,7 +40,6 @@ INNER_L, INNER_R = PAGE_L + CARD_PAD, PAGE_R - CARD_PAD
 INNER_W = INNER_R - INNER_L
 SECTION_GAP = 20
 
-ROLE_ICON_FILES = {"tank": "tank.png", "dps": "dps.png", "healer": "healer.png"}
 ROLE_COLOR_KEYS = {"tank": "Tank", "dps": "Damage", "healer": "Support"}
 FRIEND_GROUP_LABELS = {1: "最长组队搭档", 2: "默契同行搭档", 3: "最佳胜率搭档", None: "其他组队记录"}
 UNRANKED_LABELS = {"未完成定级", "未定级", "Unranked", "None"}
@@ -633,12 +632,12 @@ async def render_report(report, role_id):
     def soft_tag(x, y, label, color=C.INFO, *, max_width=230, height=28, icon_role=None):
         """Borderless soft-tinted tag (like Daily Summary's profile tag)."""
         font = s._load_font(14, bold=True)
-        icon_pad = 21 if icon_role in ROLE_ICON_FILES else 0
+        icon_pad = 21 if icon_role in ROLE_ICON_FILENAMES else 0
         clean = s._truncate_to_width(draw, plain_text(label), font, max_width - 20 - icon_pad)
         width = int(draw.textlength(clean, font=font)) + 20 + icon_pad
         draw.rounded_rectangle((x, y, x + width, y + height), radius=7, fill=tint(color, .18))
         if icon_pad:
-            local_icon(RESOURCE_DIR / ROLE_ICON_FILES[icon_role], x + 9, y + (height - 16) // 2, 16, 16, tint_color=color)
+            local_icon(RESOURCE_DIR / ROLE_ICON_FILENAMES[icon_role], x + 9, y + (height - 16) // 2, 16, 16, tint_color=color)
         draw.text((x + 10 + icon_pad, y + height / 2), clean, font=font, fill=color, anchor="lm")
         return width
 
@@ -983,7 +982,7 @@ async def render_report(report, role_id):
                 ranking = region
             top_offset = 10 if ranking else 21
 
-            icon_name = ROLE_ICON_FILES.get(role)
+            icon_name = ROLE_ICON_FILENAMES.get(role)
             if icon_name:
                 local_icon(RESOURCE_DIR / icon_name, col_role, ry + top_offset + 2, 20, 20, tint_color=q_color)
                 lx_role = col_role + 28
@@ -1146,7 +1145,7 @@ async def render_report(report, role_id):
 
             draw.rounded_rectangle((INNER_L, ty + 12, INNER_L + 3, ty + role_row_h - 14), radius=2, fill=r_col)
 
-            icon_name = ROLE_ICON_FILES.get(role)
+            icon_name = ROLE_ICON_FILENAMES.get(role)
             has_share = sum_role_games > 0 and role_games[i] > 0
             r_off = 10 if has_share else 20
             if icon_name:
