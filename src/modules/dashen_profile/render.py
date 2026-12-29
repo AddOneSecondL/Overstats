@@ -13,6 +13,7 @@ from .progression import hero_art, level_badge
 from ..dashen_promo import append_dashen_promo
 
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import math
 from pathlib import Path
@@ -773,6 +774,34 @@ def _draw_top_heroes_card(canvas: Any, draw: Any, config: Dict[str, Any], hero_r
     _card_title(draw, x, y, "MOST PLAYED HEROES IN SEASON")
 
 
+@lru_cache(maxsize=1)
+def _unranked_emblem() -> Any | None:
+    from PIL import Image
+
+    icon = _load_rank_pure_icon(rank_name_to_icon_level("Champion"))
+    bounds = icon.getbbox() if icon is not None else None
+    if not bounds:
+        return None
+    icon = icon.crop(bounds)
+    icon.thumbnail((36, 27), _resampling_lanczos())
+    emblem = Image.new("RGBA", icon.size, (142, 145, 150, 255))
+    emblem.putalpha(icon.getchannel("A"))
+    return emblem
+
+
+def _draw_unranked(canvas: Any, draw: Any, center: int, row_center: int) -> None:
+    emblem = _unranked_emblem()
+    font = _display_font(28)
+    text = "UNRANKED"
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    offset = emblem.width + 8 if emblem is not None else 0
+    x = center - (right - left + offset) // 2
+    if emblem is not None:
+        canvas.alpha_composite(emblem, (x, row_center - emblem.height // 2))
+    draw.text((x + offset - left, row_center - (bottom + top) // 2),
+              text, font=font, fill=mix(C.MUTED, C.FAINT, .55))
+
+
 def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], box: tuple[int, int, int, int], *, pitch: int) -> None:
     x1, y1, x2, y2 = box
     draw.rounded_rectangle(box, radius=RADIUS_CARD + 4, fill=C.SURFACE, outline=C.STROKE, width=1)
@@ -816,12 +845,13 @@ def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], b
         ):
             badge = None if unranked else _build_rank_icon(score, tier, _rank_tier_font(88), (154, 52), tier_vertical_offset=14, rank_name=rank_name)
             if badge is None:
-                draw.text((center, row_center), "UNRANKED", font=value_font, fill=C.FAINT, anchor="mm")
+                _draw_unranked(canvas, draw, center, row_center)
             else:
                 badge = _apply_history_style(badge, bool(entry and entry.is_history))
                 canvas.paste(badge, (center - badge.width // 2, row_center - badge.height // 2), badge)
             if history_label:
-                draw.text((center, row_center + 34), history_label, font=_ui_font(18), fill=C.FAINT, anchor="mm")
+                history_y = row_center + (27 if badge is None else 34)
+                draw.text((center, history_y), history_label, font=_ui_font(18), fill=C.FAINT, anchor="mm")
         if entry:
             draw.text((match_center, row_center), f"{entry.match_sum} | W {entry.win_sum}", font=value_font, fill=C.INK, anchor="mm")
 
