@@ -5,6 +5,7 @@ import logging
 from ...constants.rank_queues import ROLE_ICON_FILENAMES
 from ...constants.ranks import RAW_RANK_ID_TO_NAME, rank_name_cn, raw_rank_score_parts
 from ..appreciation import load_appreciation_icon
+from ..rank_badge import load_rank_badge
 from ..map_modes import draw_map_mode_icon
 
 from ..subroles import draw_subrole_badge, get_subrole
@@ -839,7 +840,7 @@ def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], b
             (current_center, entry.score if entry else 0, entry.tier if entry else "", entry.rank_name if entry else ""),
             (high_center, entry.max_score if entry else 0, entry.max_tier if entry else "", entry.max_rank_name if entry else ""),
         ):
-            badge = None if unranked else _build_rank_icon(score, tier, _rank_tier_font(88), (154, 52), tier_vertical_offset=14, rank_name=rank_name)
+            badge = None if unranked else _build_rank_icon(score, tier, _rank_tier_font(88), (154, 52), rank_name=rank_name)
             if badge is None:
                 _draw_unranked(canvas, draw, center, row_center)
             else:
@@ -1104,7 +1105,6 @@ def _draw_recent_match_row(canvas: Any, draw: Any, config: Dict[str, Any], item:
             str(get_rank_sub_tier(rank_info) or ""),
             _rank_tier_font(64),
             (86, 28),
-            tier_vertical_offset=16,
             rank_name=str(get_rank_name(rank_info) or ""),
         )
         if badge is not None:
@@ -1172,38 +1172,16 @@ def _build_rank_icon(
     tier_font: Any,
     size: tuple[int, int],
     *,
-    tier_vertical_offset: float = 0.0,
     rank_name: str = "",
 ) -> Any | None:
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     if score <= 0:
         return None
     rank_index = _rank_level_from_score(score, rank_name=rank_name)
     path = RESOURCE_DIR / "rank_flat" / f"{rank_index}.png"
-    if not path.exists():
-        return None
-    try:
-        icon = Image.open(path).convert("RGBA")
-    except Exception:
-        return None
-    original_width, original_height = icon.size
-    draw = ImageDraw.Draw(icon)
-    tier_text = str(tier or "").strip()
-    if tier_text:
-        try:
-            center_x = original_width * (332 / max(1, 460))
-            center_y = original_height * (52 / max(1, 156)) + float(tier_vertical_offset or 0.0)
-            box = draw.textbbox((0, 0), tier_text, font=tier_font)
-            draw_x = center_x - (box[2] - box[0]) / 2 - box[0]
-            draw_y = center_y - (box[3] - box[1]) / 2 - box[1]
-            draw.text((draw_x, draw_y), tier_text, font=tier_font, fill=(22, 25, 32, 255))
-        except Exception:
-            try:
-                draw.text((original_width * (332 / max(1, 460)), original_height * (52 / max(1, 156)) + float(tier_vertical_offset or 0.0)), tier_text, font=tier_font, fill=(22, 25, 32, 255), anchor="mm")
-            except TypeError:
-                draw.text((300, 12 + int(round(float(tier_vertical_offset or 0.0)))), tier_text, font=tier_font, fill=(22, 25, 32, 255))
-    return icon.resize(size, Image.LANCZOS)
+    icon = load_rank_badge(path, tier, tier_font)
+    return icon.resize(size, Image.Resampling.LANCZOS) if icon is not None else None
 
 
 def _apply_history_style(icon: Any, is_history: bool) -> Any:

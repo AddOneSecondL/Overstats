@@ -285,14 +285,15 @@ def _paste_rank_bar(
 
     asset = RANK_FLAT_DIR / f"{prefix}{rank_level}.png"
     rank_image = _load_local_rgba(asset)
+    width, height = 115, 37
     if rank_image is not None:
         from PIL import Image
 
-        rank_image = rank_image.resize((115, 37), Image.Resampling.LANCZOS)
+        rank_image = rank_image.resize((width, height), Image.Resampling.LANCZOS)
         rect.paste(rank_image, (x, y), rank_image)
     else:
-        draw.rounded_rectangle((x, y, x + 115, y + 37), radius=6, fill=C.MUTED)
-    draw.text((x + 83, y + 18), str(tier), font=fonts["font_num"], fill=RANK_TEXT, anchor="mm")
+        draw.rounded_rectangle((x, y, x + width - 1, y + height - 1), radius=6, fill=C.MUTED)
+    draw.text((x + 83, y + height / 2), str(tier), font=fonts["font_num"], fill=RANK_TEXT, anchor="mm")
 
 
 def _draw_top_heroes(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..stat_icons import draw_stat_icon
+from ..rank_badge import load_rank_badge
 import html
 import logging
 from ..map_modes import draw_map_mode_icon, gameplay_mode
@@ -71,17 +72,20 @@ SCOREBOARD_TEAM_TOP = 44
 SCOREBOARD_TEAM_H = 415
 SCOREBOARD_VS_H = 118
 SCOREBOARD_MIN_HEIGHT = SCOREBOARD_TEAM_TOP + 2 * SCOREBOARD_TEAM_H + SCOREBOARD_VS_H
-SCOREBOARD_LEFT_W = 1061
-SCOREBOARD_PANEL_X = SCOREBOARD_LEFT_W + 64
+SCOREBOARD_PANEL_X = 1125
 SCOREBOARD_PANEL_PAD = 40
 SCOREBOARD_MAP_H = 440
-SCOREBOARD_ROLE_W = 38
+# Use the gutter before the map for a wider role column, keeping the player
+# and stat columns at their original widths.
+SCOREBOARD_ROLE_W = 56
+SCOREBOARD_RANK_H = 22
 SCOREBOARD_PORTRAIT_W = 80
 SCOREBOARD_BADGE_X = SCOREBOARD_ROLE_W + SCOREBOARD_PORTRAIT_W + 13
 SCOREBOARD_NAME_X = SCOREBOARD_BADGE_X + 16
-SCOREBOARD_PERKS_X = 320
-SCOREBOARD_STATS_X = SCOREBOARD_LEFT_W - 3 * 128 - 3 * 70
+SCOREBOARD_PERKS_X = SCOREBOARD_NAME_X + 173
+SCOREBOARD_STATS_X = SCOREBOARD_PERKS_X + 147
 SCOREBOARD_DAMAGE_X = SCOREBOARD_STATS_X + 3 * 70
+SCOREBOARD_LEFT_W = SCOREBOARD_DAMAGE_X + 3 * 128
 SCOREBOARD_COLUMNS = (
     ("kill", "E", SCOREBOARD_STATS_X + 35),
     ("assist", "A", SCOREBOARD_STATS_X + 105),
@@ -1244,13 +1248,16 @@ def _draw_scoreboard_players(
         badge_size = 22 if row_h > 75 else 20
         draw_subrole_badge(img, hero_info, badge_x - badge_size // 2, bottom - 5 - badge_size, badge_size)
 
-        rank_h = round(row_h * 0.25)
-        has_rank = _draw_rank_badge(
-            draw, img, player.get("rankInfo"), 0, bottom - rank_h - 4, rank_h * 3, rank_h, mode="normal"
-        )
         role_icon_size = 30 if row_h > 75 else 26
         role_x = (SCOREBOARD_ROLE_W - role_icon_size) // 2
-        role_y = y + (height - role_icon_size - (rank_h if has_rank else 0)) // 2
+        gap = 6
+        role_y = y + (height - role_icon_size - gap - SCOREBOARD_RANK_H) // 2
+        has_rank = _draw_rank_badge(
+            draw, img, player.get("rankInfo"), 2, role_y + role_icon_size + gap,
+            SCOREBOARD_ROLE_W - 4, SCOREBOARD_RANK_H, mode="normal",
+        )
+        if not has_rank:
+            role_y = y + (height - role_icon_size) // 2
         _draw_player_role_icon(img, hero_info, player, role_x, role_y, role_icon_size, shadow=True)
 
         perks = _extract_player_perks(player)
@@ -1558,10 +1565,11 @@ def _draw_rank_badge(
         return False
 
     fill, outline = _rank_colors(score, mode)
+    box = (x, y, x + width - 1, y + height - 1)
     try:
-        draw.rounded_rectangle((x, y, x + width, y + height), radius=max(5, height // 3), fill=fill, outline=outline, width=2)
+        draw.rounded_rectangle(box, radius=max(5, height // 3), fill=fill, outline=outline, width=2)
     except Exception:
-        draw.rectangle((x, y, x + width, y + height), fill=fill, outline=outline)
+        draw.rectangle(box, fill=fill, outline=outline)
 
     font = _font_chinese(max(10, int(height * 0.54)))
     small_font = _font_num_small(max(9, int(height * 0.42)))
@@ -1577,36 +1585,17 @@ def _draw_rank_badge(
 
 
 def _build_rank_badge_image(rank_info: Dict[str, Any], *, width: int, height: int, mode: str) -> Any:
-    from PIL import Image, ImageDraw
+    from PIL import ImageOps
 
-    score = _safe_int(get_rank_score(rank_info))
-    tier = str(get_rank_sub_tier(rank_info) or "").strip()
     asset_path = _rank_badge_asset_path(rank_info, mode=mode)
-    if asset_path is None or not asset_path.exists():
+    if asset_path is None:
         return None
-    try:
-        icon = Image.open(asset_path).convert("RGBA")
-    except Exception:
+    icon = load_rank_badge(asset_path, get_rank_sub_tier(rank_info), _font_num(88))
+    if icon is None:
         return None
 
-    original_width, original_height = icon.size
-    if tier:
-        draw = ImageDraw.Draw(icon)
-        font = _font_num(max(18, int(original_height * 0.56)))
-        center_x = original_width * (332 / max(1, 460))
-        center_y = original_height * (52 / max(1, 156))
-        try:
-            box = draw.textbbox((0, 0), tier, font=font)
-            draw_x = center_x - (box[2] - box[0]) / 2 - box[0]
-            draw_y = center_y - (box[3] - box[1]) / 2 - box[1]
-            draw.text((draw_x, draw_y), tier, font=font, fill=(22, 25, 32, 255))
-        except Exception:
-            try:
-                draw.text((center_x, center_y), tier, font=font, fill=(22, 25, 32, 255), anchor="mm")
-            except TypeError:
-                draw.text((original_width * 0.72, original_height * 0.33), tier, font=font, fill=(22, 25, 32, 255))
-
-    return _resize_image(icon, (width, height))
+    # Fit the visible badge without stretching it or counting transparent margins.
+    return ImageOps.pad(icon.crop(icon.getbbox()), (width, height), _resampling_lanczos())
 
 
 def _rank_badge_asset_path(rank_info: Dict[str, Any], *, mode: str) -> Path | None:
