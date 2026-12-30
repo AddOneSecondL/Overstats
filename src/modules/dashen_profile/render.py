@@ -840,7 +840,7 @@ def _draw_role_card(canvas: Any, draw: Any, entries: Sequence[RolePanelEntry], b
             (current_center, entry.score if entry else 0, entry.tier if entry else "", entry.rank_name if entry else ""),
             (high_center, entry.max_score if entry else 0, entry.max_tier if entry else "", entry.max_rank_name if entry else ""),
         ):
-            badge = None if unranked else _build_rank_icon(score, tier, _rank_tier_font(88), (154, 52), rank_name=rank_name)
+            badge = None if unranked else _build_rank_icon(score, tier, _rank_tier_font(116), (154, 52), rank_name=rank_name)
             if badge is None:
                 _draw_unranked(canvas, draw, center, row_center)
             else:
@@ -1103,7 +1103,7 @@ def _draw_recent_match_row(canvas: Any, draw: Any, config: Dict[str, Any], item:
         badge = _build_rank_icon(
             _safe_int(get_rank_score(rank_info)),
             str(get_rank_sub_tier(rank_info) or ""),
-            _rank_tier_font(64),
+            _rank_tier_font(116),
             (86, 28),
             rank_name=str(get_rank_name(rank_info) or ""),
         )

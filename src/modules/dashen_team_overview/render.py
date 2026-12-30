@@ -6,6 +6,7 @@ from ..dashen_rank_history.render import (_ui_font, _load_ow_config,
 from ..dashen_summary.runtime.summary_style import C, RADIUS_CARD, mix, themed, vertical_scrim
 from ..dashen_summary.runtime.summary_typography import SmoothDraw, smooth_mask
 from ..font_resolver import resolve_resource_dir
+from ..rank_badge import load_rank_badge
 try:
     from overstats.src.constants.backgrounds import build_random_map_background
     from overstats.src.constants.ranks import display_rank_label, RANK_LABELS_CN, rank_name_to_icon_level, raw_rank_score_to_icon_level
@@ -14,7 +15,6 @@ except ModuleNotFoundError:
     from src.constants.ranks import display_rank_label, RANK_LABELS_CN, rank_name_to_icon_level, raw_rank_score_to_icon_level
 
 
-RANK_TIER_TEXT = (24, 38, 58)
 # Icon asset IDs are not rank order: Emerald (9) sits below Diamond (5).
 RANK_BORDER_STYLES = [
     (1, '#bc8968'), (2, '#c6d2e0'), (3, '#edc65d'),
@@ -162,10 +162,9 @@ def render_overview(result):
                     text(rx,ry+18,rank.get('history_season',''),12,C.DRAW,36)
                 level=rank_name_to_icon_level(rank['rank_name']) or raw_rank_score_to_icon_level(rank['score'])
                 asset=resolve_resource_dir()/'rank_flat'/f'{level}.png'
-                if level and asset.exists():
-                    with Image.open(asset) as badge:
-                        canvas.alpha_composite(badge.convert('RGBA').resize((100,29),Image.Resampling.LANCZOS),(rx+36,ry+3))
-                    text(rx+103,ry+7,rank['tier'],18,RANK_TIER_TEXT,28)
+                badge = load_rank_badge(asset, rank['tier']) if level else None
+                if badge is not None:
+                    canvas.alpha_composite(badge.resize((100,29),Image.Resampling.LANCZOS),(rx+36,ry+3))
                 else:
                     label_rank=RANK_LABELS_CN.get(rank['rank_name'],rank['rank_name']) if rank['score']>0 else '未定级'
                     text(rx+38,ry+5,display_rank_label(f"{label_rank}{rank['tier'] if rank['score']>0 else ''}"),16,limit=100)

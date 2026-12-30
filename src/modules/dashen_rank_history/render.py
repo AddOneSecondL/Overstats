@@ -31,6 +31,7 @@ except ModuleNotFoundError:
     from src.modules.risk_status import draw_risk_status_badge
 
 from ...constants.rank_queues import ROLE_ICON_FILENAMES
+from ..rank_badge import load_rank_badge
 from ..dashen_summary.runtime.summary_style import C, RADIUS_CARD, RADIUS_TILE, mix, themed, vertical_scrim
 from ..dashen_summary.runtime.summary_typography import SmoothDraw, smooth_mask
 from .requests import fight_payload_has_content, payload_data, sport_payload_has_content
@@ -284,7 +285,7 @@ def _paste_rank_bar(
         return
 
     asset = RANK_FLAT_DIR / f"{prefix}{rank_level}.png"
-    rank_image = _load_local_rgba(asset)
+    rank_image = load_rank_badge(asset, None)
     width, height = 115, 37
     if rank_image is not None:
         from PIL import Image
@@ -665,7 +666,7 @@ def _load_fonts() -> Dict[str, Any]:
         "font_cn_title": _ui_font(25, bold=True),
         "font_cn_small": _ui_font(25),
         "font_cn_small_ex": _ui_font(18),
-        "font_num": _ui_font(23, bold=True),
+        "font_num": _ui_font(28, bold=True),
     }
 
 

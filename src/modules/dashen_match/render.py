@@ -1590,7 +1590,7 @@ def _build_rank_badge_image(rank_info: Dict[str, Any], *, width: int, height: in
     asset_path = _rank_badge_asset_path(rank_info, mode=mode)
     if asset_path is None:
         return None
-    icon = load_rank_badge(asset_path, get_rank_sub_tier(rank_info), _font_num(88))
+    icon = load_rank_badge(asset_path, get_rank_sub_tier(rank_info))
     if icon is None:
         return None
 

@@ -15,6 +15,7 @@ from ...constants.ranks import (
     is_unranked_placeholder, rank_name_cn, rank_name_to_icon_level, raw_rank_score_parts, stadium_rank,
 )
 from ...constants.rank_queues import QUEUE_LABELS, RANK_QUEUE_ORDER, ROLE_ICON_FILENAMES, ROLE_LABELS, queue_mode
+from ..rank_badge import load_rank_badge
 from ..dashen_promo import append_dashen_promo
 from .engine import _load_runtime
 from .season_report import HIGHLIGHT_TYPES, RESOURCE_DIR, fmt, mapping, mode_name, rows
@@ -614,19 +615,12 @@ async def render_report(report, role_id):
             level = rank_name_to_icon_level(base)
         prefix = "c" if queue_type == "stadium" else ""
         asset = RESOURCE_DIR / "rank_flat" / f"{prefix}{level}.png"
-        if not level or not asset.is_file():
+        icon = load_rank_badge(asset, division) if level else None
+        if icon is None:
             text(x + 2, y + 9, label or "—", 16, C.MUTED, 150, bold=True)
             return
         bar_w, bar_h = 114, 36
-        local_icon(asset, x, y + 1, bar_w, bar_h)
-        if division:
-            draw.text(
-                (x + round(bar_w * .73), y + 1 + bar_h // 2),
-                division,
-                font=s._load_font(21, bold=True),
-                fill=(22, 25, 32),
-                anchor="mm",
-            )
+        paste(icon, x, y + 1, bar_w, bar_h, contain=True)
         text(x + bar_w + 8, y + 9, base, 16, highlight_color or C.INK, 72, bold=True)
 
     def soft_tag(x, y, label, color=C.INFO, *, max_width=230, height=28, icon_role=None):
