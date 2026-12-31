@@ -31,12 +31,16 @@ def _read_binary_asset(name: str) -> bytes:
 
 
 @lru_cache(maxsize=200)
-def _thumbnail(path, modified, hero, banner=False):
+def _thumbnail(path, modified, hero, banner=False, *, size=112):
     from PIL import Image, ImageOps
     with Image.open(path) as source:
-        image = ImageOps.contain(source.convert("RGBA"), (112, 112)) if hero else ImageOps.fit(
+        image = ImageOps.contain(source.convert("RGBA"), (size, size)) if hero else ImageOps.fit(
             source.convert("RGB"), (1280, 180) if banner else (320, 160))
         data = BytesIO()
+        # Small HUD icons are white glyphs. Avoid retransmitting a multi-KB source
+        # color profile with each resized PNG, leaving the shared original intact.
+        if hero and size == 48:
+            image.info.clear()
         image.save(data, "PNG" if hero else "JPEG", quality=84)
         return data.getvalue()
 
@@ -137,6 +141,22 @@ def resolve_http_ui_asset(path: str) -> Optional[HTTPUIAssetResponse]:
             content_type="text/css; charset=utf-8",
             body=_read_binary_asset("app.css"),
         )
+    if normalized == "/ui/replay-tactical.html" or normalized.startswith("/ui/replay-icons/"):
+        from .replays import icons
+        if normalized == "/ui/replay-tactical.html":
+            return HTTPUIAssetResponse(HTTPStatus.OK, "text/html; charset=utf-8", icons.catalog()[0])
+        asset = icons.resolve(normalized.removeprefix(icons.PREFIX))
+        if asset:
+            try:
+                # Keep the source in QueryTool. Cache only the small UI rendition in memory.
+                body = _thumbnail(asset, asset.stat().st_mtime_ns, True, size=48)
+                return HTTPUIAssetResponse(HTTPStatus.OK, "image/png", body)
+            except (OSError, ValueError):
+                return None
+        return None
+    if normalized in {"/ui/replay.css", "/ui/replay.js", "/ui/replay-timeline.js", "/ui/replay-map.js"}:
+        mime = {".js": "application/javascript", ".css": "text/css", ".html": "text/html"}[Path(normalized).suffix]
+        return HTTPUIAssetResponse(HTTPStatus.OK, mime + "; charset=utf-8", _read_binary_asset(normalized[4:]))
     if normalized == "/ui/app.js":
         return HTTPUIAssetResponse(
             status=HTTPStatus.OK,
@@ -168,6 +188,9 @@ def _render_index_html() -> bytes:
     catalog = read_local_query_tool()
     from ..modules.season_config import app_config
     payload["heroCloudMini"] = str(getattr(app_config, "HERO_MODULE_MODE", 0)) == "1"
+    # A running server may serve newer JS files before its routes have reloaded.
+    payload["replayMaps"] = ((ASSET_DIR / "replay-map.js").is_file()
+                             and (ASSET_DIR.parent / "replays" / "maps" / "index.gz").is_file())
     payload["matchGallery"] = _filter_catalog(catalog)
     payload["matchOptions"] = {
         key: sorted({row[field] for row in catalog.get(collection, []) if row.get(field)})

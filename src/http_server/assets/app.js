@@ -1027,7 +1027,9 @@ function moduleDefaults(id) {
     }
     buttons.forEach((button, i) => button.setAttribute("aria-pressed", String(i === Number(web))));
     dismiss();
-    if (web && firstPreview) {
+    if (replayOpen) {
+      window.replayPreview?.setActive(web);
+    } else if (web && firstPreview) {
       firstPreview = false;
       openProfile();
     } else if (web && !pending && !result.childElementCount) restorePreview();
@@ -1072,6 +1074,7 @@ function moduleDefaults(id) {
   const isStored = () => fields.target.value === "stored";
   const localOption = fields.target.querySelector('[value="stored"]');
   let firstPreview = true;
+  let replayOpen = false;
   localOption.hidden = !["127.0.0.1", "localhost"].includes(location.hostname);
   let login;
   let listVersion = 0;
@@ -1223,13 +1226,13 @@ function moduleDefaults(id) {
   let returnTo = null;
 
   function displayModule(id) {
-    for (const button of [byId("profileNav"), byId("todayNav"), byId("matchNav"), byId("rankNav"), byId("heroesNav")]) {
+    for (const button of document.querySelectorAll(".web-only .module-button")) {
       const selected = button.id === id;
       button.classList.toggle("is-active", selected);
       if (selected) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
-    view.querySelector("h2").textContent = byId(id).textContent;
+    if (id !== "replayNav") view.querySelector("h2").textContent = byId(id).textContent;
     history.replaceState(null, "", "#" + id.replace("Nav", ""));
   }
 
@@ -2213,12 +2216,35 @@ function moduleDefaults(id) {
     });
   }
 
+  function setReplayOpen(open) {
+    replayOpen = open;
+    view.classList.toggle("hidden", open);
+    byId("replayPanel").classList.toggle("hidden", !open);
+    window.replayPreview?.setActive(open && document.body.classList.contains("show-web"));
+  }
+
+  function selectReplay() {
+    if (returnTo) closeMatch();
+    setReplayOpen(true);
+    displayModule("replayNav");
+  }
+  byId("replayNav").onclick = selectReplay;
+
   function selectModule(daily, match = false, rank = false, heroes = false) {
     if (returnTo) closeMatch();
     if (heroes && !cloud) { status.textContent = "英雄云图加载失败，请刷新页面"; return; }
     if (rank && !ranks) {
       status.textContent = "段位历史加载失败，请刷新页面。若仍失败，请重启本地网页服务。";
       return;
+    }
+    const nav = heroes ? "heroesNav" : rank ? "rankNav" : match ? "matchNav" : daily ? "todayNav" : "profileNav";
+    if (replayOpen) {
+      setReplayOpen(false);
+      displayModule(nav);
+      if (firstPreview) {
+        firstPreview = false;
+        if (nav === "profileNav") openProfile();
+      }
     }
     if (isSummary() === daily && isMatch() === match && isRank() === rank && isCloud() === heroes) return;
     ++listVersion;
@@ -2229,7 +2255,7 @@ function moduleDefaults(id) {
     if (!match && peerType.value === "sameplay_token") resetPeer();
     matchFilters.disabled = !match;
     matchFilters.classList.toggle("hidden", !match);
-    displayModule(heroes ? "heroesNav" : rank ? "rankNav" : match ? "matchNav" : daily ? "todayNav" : "profileNav");
+    displayModule(nav);
     periods.classList.toggle("hidden", !daily);
     setPeriod("today");
     const custom = daily || match || rank;
@@ -2695,6 +2721,10 @@ function moduleDefaults(id) {
   function applyPreviewRoute() {
     const route = location.hash;
     if (!route) return switchMode(false);
+    if (route === "#replay") {
+      selectReplay();
+      return switchMode(true);
+    }
     if (!["#profile", "#today", "#match", "#rank", "#heroes"].includes(route)) return;
     switchMode(true);
     selectModule(route === "#today", route === "#match", route === "#rank", route === "#heroes");

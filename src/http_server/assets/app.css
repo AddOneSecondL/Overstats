@@ -97,10 +97,10 @@ code, pre, textarea { font: 13px/1.55 var(--mono); }
 #closeSettings { font-size: 24px; color: #516581; }
 #closeSettings:hover { background: #edf3fc; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 18px 0 4px; border-top: 1px solid var(--line); cursor: pointer; }
-#cacheHistory { appearance: none; width: 44px; height: 24px; padding: 3px; border: none; border-radius: 20px; background: #a9b8ce; cursor: pointer; }
-#cacheHistory::before { content: ""; display: block; width: 18px; height: 18px; background: white; border-radius: 50%; transition: transform .16s; }
-#cacheHistory:checked { background: var(--accent); }
-#cacheHistory:checked::before { transform: translateX(20px); }
+:is(#cacheHistory, #saveReplays) { appearance: none; width: 44px; height: 24px; padding: 3px; border: none; border-radius: 20px; background: #a9b8ce; cursor: pointer; }
+:is(#cacheHistory, #saveReplays)::before { content: ""; display: block; width: 18px; height: 18px; background: white; border-radius: 50%; transition: transform .16s; }
+:is(#cacheHistory, #saveReplays):checked { background: var(--accent); }
+:is(#cacheHistory, #saveReplays):checked::before { transform: translateX(20px); }
 .sidebar-head {
   position: relative;
   padding: 20px;

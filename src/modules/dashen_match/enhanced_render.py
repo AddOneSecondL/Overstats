@@ -50,7 +50,7 @@ except ModuleNotFoundError:
     from src.modules.risk_status import draw_risk_status_badge, measure_risk_status_badge
 
 from ..dashen_stat_supplements import is_per_second_stat
-from .accolades import FINAL_HIT_GUID, Accolade, select_accolades
+from .accolades import CONTEST_TIME_GUID, FINAL_HIT_GUID, OBJECTIVE_TIME_GUID, Accolade, select_accolades
 from .scoreboard import (
     active_match, likely_departure as _likely_departure, match_stat as _match_stat,
     personal_ranks, result_code, verified_score,
@@ -491,7 +491,8 @@ FALLBACK_STAT_LABELS = {
     "603482350067647671": "对英雄伤害量",
     "603482350067646913": "治疗量",
     "603482350067648397": "抵挡伤害量",
-    "603482350067648534": "目标争夺时间",
+    CONTEST_TIME_GUID: "目标争夺时间",
+    OBJECTIVE_TIME_GUID: "目标攻防时间",
     "603482350067646509": "单独消灭",
 }
 

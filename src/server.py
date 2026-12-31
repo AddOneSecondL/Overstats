@@ -2071,6 +2071,18 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 )
                 return
 
+            if path.startswith("/ui/replays/"):
+                from .http_server import replay_data
+                if not replay_data.local_request(self):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "local_preview_only"})
+                    return
+                replay = replay_data.resolve(path.removeprefix("/ui/replays/"))
+                if replay is None:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "replay_not_found"})
+                else:
+                    self._send_binary(HTTPStatus.OK, replay[0], replay[1])
+                return
+
             ui_asset = resolve_http_ui_asset(path)
             if ui_asset is not None:
                 self._send_binary(ui_asset.status, ui_asset.body, ui_asset.content_type)
@@ -2120,6 +2132,10 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
             runtime_settings.refresh()
             path = self._request_path()
             self._set_metrics_context(path if path.startswith("/api/v2/") else None)
+            if path == "/ui/replays/import":
+                from .http_server.replays.importer import handle_request
+                handle_request(self)
+                return
             if path == "/ui/local-profile":
                 self.close_connection = True
                 if not local_origin(self):
@@ -4931,7 +4947,13 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
         def _send_binary(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
             self.send_response(status)
             path = self._request_path()
-            if path == "/" or (path.startswith("/ui/") and path.endswith((".js", ".css"))):
+            if path.startswith("/ui/replays/"):
+                self.send_header("Cache-Control", "private, no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+            elif path.startswith("/ui/replay-icons/") and status == HTTPStatus.OK:
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+                self.send_header("X-Content-Type-Options", "nosniff")
+            elif path == "/" or (path.startswith("/ui/") and path.endswith((".js", ".css", ".html"))):
                 self.send_header("Cache-Control", "no-cache")
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))

@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/ui/match-picker.css" />
     <link rel="stylesheet" href="/ui/hero-cloud.css" />
     <link rel="stylesheet" href="/ui/rank-history.css" />
+    <link rel="stylesheet" href="/ui/replay.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -23,6 +24,7 @@
           <button class="module-button" type="button" id="matchNav">大神对局</button>
           <button class="module-button" type="button" id="rankNav">段位历史</button>
           <button class="module-button" type="button" id="heroesNav">英雄云图</button>
+          <button class="module-button" type="button" id="replayNav">回放数据</button>
         </nav>
         <div class="sidebar-footer">
           <button type="button" id="openRuntime" aria-haspopup="dialog">
@@ -53,6 +55,10 @@
           <button type="button" id="clearHistory" disabled>清除历史对局缓存</button>
         </div>
         <div id="historyMessage" role="status"></div>
+        <label class="settings-row" id="replaySaveSetting">保存回放到本地
+          <input type="checkbox" role="switch" id="saveReplays" aria-describedby="replaySaveHint" />
+        </label>
+        <div id="replaySaveHint"></div>
         </section>
         <form id="runtimePane" class="hidden">
           <div id="runtimeFields" class="setting-fields"></div>
@@ -197,6 +203,40 @@
           </dialog>
           <div id="sheetTip" class="hidden" role="tooltip"></div>
         </section>
+        <section class="web-only hidden" id="replayPanel" data-preview-module="replay" aria-label="回放数据">
+          <div class="rp-toolbar">
+            <h2>回放数据</h2>
+            <label>录像 <select id="replayChoice" aria-label="选择回放" disabled></select></label>
+            <button type="button" id="replayRefresh">刷新列表</button>
+            <button type="button" id="replayExpand">全屏</button>
+          </div>
+          <form class="rp-import" id="replayImport">
+            <label for="replayInstance">实例号</label>
+            <input type="text" id="replayInstance" placeholder="粘贴回放实例号" autocomplete="off"
+              aria-label="回放实例号" maxlength="48" required spellcheck="false" />
+            <button class="primary-button" type="submit" id="replaySubmit">导入回放</button>
+            <button type="button" id="replayStorage" title="回放保存设置" aria-haspopup="dialog"></button>
+          </form>
+          <div id="replayProgressBox" hidden>
+            <progress id="replayProgress" max="100" value="0"></progress>
+            <span id="replayImportMessage" role="status"></span>
+          </div>
+          <div id="replayStatus" role="status" hidden></div>
+          <div id="replayContent" hidden>
+            <div class="rp-banner">
+              <img id="replayCover" alt="" hidden />
+              <div><h3 id="replayMap"></h3><span id="replayMode"></span></div>
+              <div class="rp-tabs" role="group" aria-label="回放视图">
+                <button type="button" id="replayTimeline" aria-pressed="true">目标时间轴</button>
+                <button type="button" id="replayEvents" aria-pressed="false" hidden>对局事件</button>
+                <button type="button" id="replayTactical" aria-pressed="false" hidden>战术回放</button>
+                <button type="button" id="replayBuild" hidden>补生成战术回放</button>
+              </div>
+            </div>
+            <div id="replayStage"></div>
+            <div id="replayDetail" hidden></div>
+          </div>
+        </section>
         <section class="hero-panel">
           <div>
             <p class="eyebrow">当前模块</p>
@@ -308,6 +348,7 @@
     <script src="/ui/rank-history.js"></script>
     <script src="/ui/match-picker.js"></script>
     <script src="/ui/hero-cloud.js"></script>
+    <script src="/ui/replay.js"></script>
     <script src="/ui/app.js"></script>
   </body>
 </html>
