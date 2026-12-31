@@ -20,6 +20,9 @@ COMMON = {
     "star": "v91C", "badge": "v8F8", "target": "v846",
     "reset": "v8F3", "other": "v7C8", "back": "v7FE",
 }
+# Only include finishers that have no QueryTool IconUrl. The other abilities
+# share their on-demand artwork with the tactical cooldown display.
+FINISHERS = {("安燃", "焚身焰"), ("卡西迪", "闪光弹"), ("西拉", "震地手雷")}
 
 
 def build():
@@ -31,13 +34,15 @@ def build():
         keys = {Path(name).stem for name in archive.namelist()}
     assert set(COMMON.values()) <= keys
     catalog = json.loads((ROOT / "res/query_tool.json").read_text("utf-8-sig"))
-    abilities = {}
+    abilities, finishers = {}, {}
     for hero in catalog["heroConfig"].values():
         if not hero.get("IsHero") or not hero.get("Name"):
             continue
         for item in hero.get("Loadouts") or ():
             if item.get("Category") == "UltimateAbility":
                 abilities.setdefault(hero["Name"], set()).add((item.get("Name"), item.get("TextureGUID")))
+            elif (hero["Name"], item.get("Name")) in FINISHERS and item.get("TextureGUID"):
+                finishers[hero["Name"] + "|" + item["Name"]] = "p" + item["TextureGUID"].split(".")[0].lstrip("0")
 
     def png(key):
         return "data:image/png;base64," + base64.b64encode(icons.stat_icon_png(key)).decode("ascii")
@@ -54,11 +59,12 @@ def build():
         if key in keys:
             ultimates[hero] = [name, png(key)]
     base = {name: png(key) for name, key in COMMON.items()}
+    extra = {name: png(key) for name, key in sorted(finishers.items()) if key in keys}
     source = VIEWER.read_text("utf-8")
     if source.count(MARKER) != 1 or source.count(END) != 1 or source.index(END) < source.index(MARKER):
         raise ValueError("Expected one marked block of replay glyphs")
     lines = [MARKER]
-    for variable, entries in (("gameGlyphs", base), ("ultimateGlyphs", ultimates)):
+    for variable, entries in (("gameGlyphs", base), ("ultimateGlyphs", ultimates), ("finishGlyphs", extra)):
         lines.append("const " + variable + " = {")
         for name, value in entries.items():
             lines.append(f"  {json.dumps(name, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)},")
@@ -66,7 +72,7 @@ def build():
     body = source[:source.index(MARKER)] + "\n".join(lines) + "\n" + source[source.index(END):]
     if source != body:
         VIEWER.write_text(body, encoding="utf-8", newline="\n")
-    print(f"{len(base)} common glyphs, {len(ultimates)} hero ultimates")
+    print(f"{len(base)} common glyphs, {len(ultimates)} hero ultimates, {len(extra)} finishers")
 
 
 if __name__ == "__main__":

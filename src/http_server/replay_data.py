@@ -109,6 +109,13 @@ def tactical_assets(path):
     art = [base64.b64decode(images[i], validate=True) for i in (0, 2)]
     if any(not x.startswith(b"\x89PNG\r\n\x1a\n") for x in art):
         raise ValueError("战术底图格式错误")
+    if path.name == "replay.html" and path.parent.name == "tactical":
+        if __package__:
+            from .replays.legacy import refine
+        else:
+            from replays.legacy import refine
+        if refine(data, path.parent.parent / "full_events"):
+            info = gzip.compress(_encode(data), compresslevel=5, mtime=0)
     assets = {"floor.png": art[0], "heat.png": art[1], "positions.gz": pos, "tactical.gz": info}
     return data["objective"], assets
 

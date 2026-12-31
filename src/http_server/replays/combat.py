@@ -8,30 +8,99 @@ from collections import defaultdict
 # Confirmed firing modes within otherwise shared volley graphs. The key is
 # (hero model, script, state). Do not apply a state across different models.
 FIRING_MODES = {
+    (0x1C, 4, 0): "剧毒诡雷", (0x1C, 12, 9): "黑百合之吻（开镜）",
     (0x32, 10, 0): "震荡冲击",
     (0xE4, 14, 73): "天使冲击枪",
     (0x141, 8, 21): "竜", (0x141, 13, 4): "风", (0x141, 13, 43): "音",
     (0x141, 13, 85): "岚", (0x141, 13, 86): "岚",
+    (0x141, 13, 87): "霜冻之箭",
+    (0x1C0, 11, 125): "特斯拉炮·辅助攻击",
     (0x216, 11, 14): "灭", (0x216, 11, 18): "辅助攻击模式",
     (0x225, 13, 4): "镖", (0x225, 13, 11): "辅助攻击模式",
     (0x2A3, 13, 11): "维和者", (0x2A3, 13, 15): "连射",
+    (0x3BF, 6, 0): "重力喷涌", (0x3BF, 12, 18): "粒子炮·辅助攻击",
     (0x2280, 13, 26): "充能射击",
     (0x3A46, 13, 3): "锥", (0x3A46, 13, 49): "符",
     (0x4A40, 8, 21): "流星索", (0x4A40, 12, 43): "瞄准射击", (0x4A40, 12, 53): "速射弩",
+    (0x4A69, 12, 29): "智能挖掘钻", (0x662B, 11, 8): "全景牢笼",
     (0x6681, 9, 7): "追踪弹", (0x6681, 14, 50): "螺旋步枪",
+    (0x26F0, 6, 11): "哨戒炮",
+    (0x6C15, 8, 34): "纵情狂飙",
+    (0x28B6, 12, 10): "铆钉枪", (0x28B6, 12, 13): "辅助攻击模式",
+    (0x5C53, 12, 24): "玄武杖",
+    (0x8BA, 13, 15): "冰锥", (0x8BA, 6, 3): "暴雪",
+    # State 24 creates a 60 m/s projectile followed by a healing pulse
+    # one tick after landing. It is not the primary burst.
+    (0x29A6, 11, 24): "生化榴弹枪·医疗飞弹", (0x29A6, 5, 10): "维生力场",
 }
 
+# In multi-round matches script numbers can change with the scene. Use the
+# hero's state only for observed, unambiguous variants of the same graph.
+STATE_MODES = {
+    0x225: {4: "镖", 11: "辅助攻击模式"},
+    0x1235: {2: "手炮"},
+    0x1424: {0: "生物手雷", 1: "纳米激素", 3: "麻醉镖", 26: "麻醉镖", 5: "生物步枪", 37: "生物步枪"},
+    0x1C46: {9: "生化之球", 32: "生化之球"},
+    0x5089: {4: "骨刺", 30: "骨刺", 51: "骨刺", 15: "尖刺护体", 16: "尖刺墙"},
+    0x67CC: {83: "朱雀扇"},
+    0x7380: {0: "关灯开揍", 30: "审讯者", 31: "审讯者"},
+}
 # Additional attack prefixes observed alongside the firing modes, ability
 # timings and hit amounts. Match the longest sequence including the hero.
 ATTACKS = {
     "半藏": {"161,3BF,9A2,1E1E,2D3A,0,4D2A": "音"},
+    "安娜": {"191F,E455": "局部麻醉", "2BF1,4D29,EC44": "麻醉镖"},
     "卡西迪": {
         "3BF,9A6,1E1E,2D27,4D2A,EC60,117DF,161,E31": "维和者",
         "3BF,9A5,980,2D28,4D2A,EC60,117DF": "连射",
         "4B1,11F2,2D29,4D2A": "闪光弹",
         "3BF,25A,955,9A6,2D2A,4D29,9CBF,EC44": "神射手",
     },
-    "哈德逊": {"3BF,9A1,12E32,4D29": "审讯者"},
+    "哈德逊": {
+        "3BF,9A1,12E32,4D29": "审讯者",
+        "4D29,4B1,9A3,135A9,78D": "关灯开揍",
+        "78D,9A2,95E,4D2B,BEC9,C375,EC44,11FF4,12F66": "大摆拳",
+        "78D,9A2,95E,BEC9,C375,EC44,3EF,13631": "挡雨伞",
+        "BEC9,12F66,13630,9A1,7B9,4D64": "大摆拳（持续伤害）",
+    },
+    "托比昂": {
+        "3BF,9A1,1E1E,2D44,0,4D2A,EC60": "铆钉枪",
+        "3BF,9A2,2D45,0,4D2A,EC60": "辅助攻击模式",
+        "25A,3FCE,13806,9A1,4353,460D,692F,4D30,490F,8BDB,262,73C4,9CBF,EC44": "熔火核心",
+    },
+    "布丽吉塔": {
+        "3BF,9A3,20EC,3629,4D2A,EC60,10130": "火箭连枷",
+        "362B,4D2D,3BF,7851,BEC9,C375,EC44,131E9": "能量盾击",
+        "9A2,1E1E,3BF,3679,4D2A,C375,EC44,11FF4,131E3": "流星飞锤",
+        "4D2B,9720,78D": "流星飞锤（撞击）",
+    },
+    "无漾": {
+        "4D29,10594,4D2B,4B1,10595,0,EC60": "玄武杖",
+        "4D29,4B1,10594,4D2B,0,EC60": "玄武杖",
+        "4D29,4B1,BEC9,0,3BF,9A2,10594,EC60": "玄武杖",
+        "F109,73C4,EC44,11FF4,78D": "翻江浪",
+    },
+    "美": {
+        "3BF,9A3,9A2,1E1E,2D42,4D2A,16F3,EC60": "冰锥",
+        "E34,1732,3BF,9A1,2D41,4D29,4D60,811F,73C4,E864,EC60": "冰霜冲击枪",
+        "F20,25A,1732,2D43,4D2A,4D60,73C4,8BDB,BEC9": "暴雪",
+    },
+    "骇灾": {
+        "3BF,9A2,35B2,4D2A,EC60,116FB": "骨刺",
+        "3BF,9A2,35B2,4D2A,F0D5,EC60,116FB": "骨刺",
+        "E550,9A6,4D2A,10C05,EC44": "尖刺护体",
+        "E2F4,9A6,4D2D,E551,20EC,10C07,EC44,10130,11FF4": "狂跃",
+        "3FCE,13806,E6A4,10C06,EC44,11FF4,78D": "尖刺墙",
+        "4D2B,E2F6,E553,ED2,9CBF,F036,EC44": "千针雨",
+    },
+    "安燃": {
+        "3BF,9A2,1E1E,11EFB,4D2A,EC60": "朱雀扇",
+        "9A1,3177,4D29,73C4,EC60,10BDC,490F": "焚身焰",
+        "9A1,4D29,73C4,0,0,0,EC60,0,0,11768,E864": "煽火风",
+        "3177,4910,1628,8111,73C4,692F,AD31,BEC9,D65A,EC44,460D,10BDC,10C33": "焚身焰（强化燃烧）",
+        "11E4A,9A3,4D2B,8BDB,BEC9,3EF,122B9": "熠闪舞",
+        "EC44,9A3,11F00,12047": "怒炎冲",
+    },
     "天使": {"3BF,9A6,1E1E,2D67,4D29,73C4,EC60": "天使冲击枪"},
     "弗蕾娅": {"4B1,78D,1E1E,4D2B,25A,9CBF,EC44,11F70": "流星索"},
     "法老之鹰": {
@@ -58,6 +127,9 @@ ATTACKS = {
         "6FA,1FD,9A6,2D2E,4D2A,73C4,9CBF,EC44": "死亡绽放",
     },
     "源氏": {
+        "25A,AFD,9A3,20EC,2D26,4D2D,BEC9,9CBF,EC60,10130,EC44": "斩",
+        "3BF,9A1,1E1E,2D44,0,4D2A,EC60,19C4,EC44": "闪",
+        "BEC9,490F,AD31,7B24": "影（持续伤害）",
         "3BF,9A2,1E1E,2D22,4D2A,EC60": "镖",
         "3BF,9A2,2D23,4D2A,EC60": "辅助攻击模式",
         "3BF,9A2,4D2A,73C4,EC60,124FD,19C4,EC44": "闪",
@@ -90,17 +162,18 @@ class AttackLabels:
         self.rules = {hero: sorted(fields.items(), key=lambda x: -len(x[0]))
                       for hero, fields in index.items()}
 
-    def match(self, hero, tags):
+    def resolve(self, hero, tags):
+        """Return ability, evidence and the firing hero if it changed before impact."""
         if (hero, tags) in self.table:
             row = self.table[hero, tags]
-            return row["skill"], row["skill_basis"]
+            return row["skill"], row["skill_basis"], None
         if (tags + ",").startswith(("302,78D,20EC,2D1C,81DF,9A1,10130,EC60,", "302,20EC,2D1C,81DF,9A1,10130,EC60,")):
-            return "快速近身攻击", "通用近战标签"
+            return "快速近身攻击", "通用近战标签", None
         fields = tags.split(",")
         for pat, labels in self.rules.get(hero, ()):
             if (len(fields) >= len(pat) and len(labels) == 1
                     and all(x == "?" or x == y for x, y in zip(pat, fields))):
-                return next(iter(labels)), "英雄与伤害标签匹配"
+                return next(iter(labels)), "英雄与伤害标签匹配", None
         # An Echo duplicate, or a projectile landing after a hero switch.
         # Only use a signature with one unambiguous owner and label.
         if len(fields) >= 4:
@@ -110,8 +183,41 @@ class AttackLabels:
                      and tuple(fields[:len(pat)]) == pat}
             if len(other) == 1:
                 h, label = other.pop()
-                return label, h + "的伤害标签，命中时角色已变化或处于复制状态"
-        return None, None
+                return label, h + "的伤害标签，命中时角色已变化或处于复制状态", h
+        return None, None, None
+
+    def match(self, hero, tags):
+        return self.resolve(hero, tags)[:2]
+
+
+def confirm_hits(events, perks):
+    """Narrow weak labels only with a second event by the same firing player."""
+    launches, darts = {}, {}
+    for row in events:
+        t, kind, p, q, label = row[:5]
+        if kind == "a":
+            launches[p, label] = t
+            continue
+        if kind != "d":
+            continue
+        # A dart that deals zero damage can still trigger the perk. Require
+        # both the launch and the contact in that case.
+        if label == "麻醉镖" and (row[5] or 0 <= t-launches.get((p, label), -100) <= 64):
+            darts[p] = t
+        elif label == "瞄准射击（直击候选）":
+            u = launches.get((p, "瞄准射击"))
+            if u is not None and 0 <= t-u <= 32:
+                row[4] = "瞄准射击（直击）"
+                row[6] = row[6].replace("脚本图候选", f"直击标签与 T {u} 瞄准射击吻合")
+        elif label in ("局部麻醉候选", "霜冻之箭候选"):
+            perk = label.removesuffix("候选")
+            u = darts.get(p) if perk == "局部麻醉" else launches.get((p, perk))
+            if u is None or not 0 <= t-u <= (190 if perk == "局部麻醉" else 45):
+                continue
+            picks = perks.get(p) or perks.get(str(p), ())
+            if any(rec[3] == perk and rec[0] <= u for rec in picks):
+                row[4] = perk
+                row[6] = f"威能选择与 T {u} " + ("麻醉镖命中" if perk == "局部麻醉" else "霜冻箭发射") + "吻合 · " + row[6]
 
 
 class Finishes:
@@ -124,6 +230,27 @@ class Finishes:
     def __init__(self):
         self.helpers = defaultdict(set)
         self.lethal = defaultdict(list)
+        self.indirect = defaultdict(list)
+
+    def device(self, t, target, row):
+        # Device/terrain hits have no player slot. Attribute only the
+        # fatal event, and only when a separate notice names its victim.
+        tags, amount = row["resources"], (row["fields_a"] >> 15) / 256
+        if not amount:
+            return
+        if tags == [0x74E, 0x8CF, 0x4FFB, 0x11FB]:
+            self.indirect[t, target].append(("环境伤害", amount))
+        elif tags[:3] == [0x7E3, 0x9A2, 0x2D47] and tags[4:9] == [0x8111, 0x73C4, 0x117DF, 0xEC44, 0x131E3]:
+            self.indirect[t, target].append(("部署炮台", amount))
+
+    def indirect_hit(self, t, p, q, hero_at):
+        candidates = [(tick, label, amount) for tick in (t, t-1, t+1)
+                      if (tick, q) in self.helpers
+                      for label, amount in self.indirect.get((tick, q), ())
+                      if (label == "环境伤害" and p == q) or
+                      (label == "部署炮台" and p in self.helpers[tick, q] and
+                       (hero_at(p, tick) or hero_at(p, t)) == "托比昂")]
+        return candidates[0] if len(candidates) == 1 else None
 
     def notice(self, tick, target, participants):
         if target is not None:

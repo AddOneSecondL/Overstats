@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .objectives import bit
-from .combat import AttackLabels, FIRING_MODES, Finishes
+from .combat import AttackLabels, FIRING_MODES, STATE_MODES, Finishes, confirm_hits
 from .recovery import Recovery
 
 
@@ -56,8 +56,8 @@ COOLDOWNS = {
  '末日铁拳': [('火箭重拳',0x80e8,0x80e8,4,-1),('裂地重拳',0x8128,0x8128,7.5,-1),('悍猛格挡',0x8910,0x8910,8,-1)],
  '查莉娅': [('屏障充能',0x8b20,0x8b20,10,-1)],
  '温斯顿': [('喷射背包',0x8990,0x8990,5,-1),('屏障发射器',0x8974,0x8974,13,-1)],
- '巴蒂斯特': [('愈合冲击',0x88e8,0x88e8,12,-1),('维生力场',0x844c,0x8600,20,-1)],
- '黑百合': [('抓钩',0x8990,0x8990,10,-1),('剧毒诡雷',0xb6a8,0xb6a8,15,-1)],
+ '巴蒂斯特': [('愈合冲击',0x88e8,0x88e8,12,-1),('维生力场',0x844c,0x8600,20,43)],
+ '黑百合': [('抓钩',0x8990,0x8990,10,-1),('剧毒诡雷',0xb6a8,0xb6a8,15,50)],
  '半藏': [('音',0x8190,0x8190,12,-1),('岚',0xd9d0,0xd9d0,8,-1)],
  '弗蕾娅': [('上升气流',0x8508,0x8508,10,-1),('疾冲充能',0x80a9,0x8620,4.5,-1)],
  '索杰恩': [('干扰弹',0x8108,0x8108,15,31),('机动滑铲',0x95d0,0x95d0,7,-1)],
@@ -139,6 +139,7 @@ class Signals:
         self.participants = {}
         self.finishes = Finishes()
         self.arrows = defaultdict(list)
+        self.inspire_hit = {}
         self.healing = Recovery()
         for i, row in enumerate(events, 1):
             t, p, kind = row["tick"], row["player"], row["kind"]
@@ -273,6 +274,8 @@ class Signals:
         if model == 0x141 and label in ("风", "音", "岚"):
             self.arrows[p].append((t, label))
         if not label and len(codes) >= 2:
+            label = STATE_MODES.get(model, {}).get(codes[1])
+            basis = "同版本英雄发射状态"
             if model == 0x2A3 and codes[1] == 5 and any(0 <= t-u <= 550 for u in self.casts[p]):
                 label, basis = "神射手", "终极技能期间的逐目标射击"
             elif model == 0x380 and codes[0] == 4 and (t, p) in self.deaths:
@@ -298,6 +301,8 @@ class Signals:
                 source = owners.get(notice["slot"])
                 if source:
                     incoming.append((source, p, notice))
+                else:
+                    self.finishes.device(t, p, notice)
             elif tag == "2.8":
                 victim = owners.get(notice["target"])
                 self.finishes.notice(t, victim, (owners.get(r["slot"]) for r in notice["rows"]))
@@ -310,12 +315,27 @@ class Signals:
             crit = flags is not None and flags & 1
             head = ("双标记候选" if row["fields_b"] & (1 << 43) else "仅暴击") if crit else None
             tags = ",".join(f"{k:X}" for k in row["resources"])
-            label, basis = LABELS.match(heroes.get(p), tags)
-            if (not amount and heroes.get(p) == "雾子" and tags == "4D2A,8E4F"
-                    and any((p, "铃", t-lag) in self.actions for lag in (4, 5))):
-                label, basis = "铃", "投掷后 4–5 帧出现零伤害接触"
+            label, basis, firing_hero = LABELS.resolve(heroes.get(p), tags)
+            if not amount and heroes.get(p) == "雾子" and tags in ("4D2A,8E4F", "4D2A,7B1E,8E4F"):
+                # The grenade's flight time depends on range. Require an
+                # actual throw by this player as well as the contact tag.
+                lag = next((dt for dt in range(1, 46) if (p, "铃", t-dt) in self.actions), None)
+                if lag:
+                    label, basis = "铃", f"投掷后 {lag} 帧出现零伤害接触"
+            if heroes.get(p) == "布丽吉塔":
+                if amount and p != q and label in ("火箭连枷", "流星飞锤", "能量盾击"):
+                    self.inspire_hit[p] = t
+                elif (not amount and p == q and tags == "362F,73C4"
+                      and self.inspire_hit.get(p) == t-262):
+                    label, basis = "鼓舞士气结束", "上次命中后 262 帧自身零伤害记录 · 依持续恢复时序推断"
             if label == "风 / 岚":
                 recent = [(u, skill) for u, skill in self.arrows[p] if 0 <= t-u <= 62]
+                # A normal arrow can land just after Storm Arrows runs out.
+                # Its launch row has a zero variant, not 3A6C / 1336D.
+                if (len(recent) > 1 and tags.startswith("161,3BF,9A2,1E1E,2D38,0,4D2A,")
+                        and recent[-1][1] == "风" and t-recent[-1][0] <= 24
+                        and all(t-u > 45 or skill == "风" for u, skill in recent)):
+                    recent = [recent[-1]]
                 if recent and len({skill for _, skill in recent}) == 1:
                     u, label = recent[-1]
                     basis = f"箭矢标签与 T {u} 发射动作吻合"
@@ -324,13 +344,14 @@ class Signals:
                 basis = "受击标签 " + (tags or "空") + "，尚无对应技能名"
             value = unique(r["value"] for r in replies)
             self.add(t, "d", p, q, label, round(value if value is not None else amount/256, 3),
-                     basis + (" · 双向" if replies else " · 受击"), head)
+                     basis + (" · 双向" if replies else " · 受击"), head, state=firing_hero)
             if amount and flags is not None and flags & 2:
                 self.finishes.lethal[t, q].append(self.events[-1])
             if label in ("生物手雷", "电磁脉冲", "麻醉镖") and amount:
                 self.effects.append((t, p, q, "n", label, 3 if label != "麻醉镖" else 5))
 
     def finish(self, hero_at, rounds):
+        confirm_hits(self.events, self.perks)
         self.healing.split(self.events, hero_at, rounds)
         damage = defaultdict(list)
         for e in self.events:
@@ -345,6 +366,12 @@ class Signals:
             if match:
                 match[8] = idx
             else:
+                hit = self.finishes.indirect_hit(t, p, q, hero_at)
+                if hit:
+                    tick, label, value = hit
+                    self.add(tick, "d", p, q, label, round(value, 3),
+                             "受击标签与阵亡通知吻合 · 时间轴阵亡 T " + str(t), death=idx)
+                    continue
                 self.add(t, "d", p if p in self.hp else None, q, "阵亡", None,
                          "仅有阵亡记录，未能锁定具体伤害", death=idx)
         thresholds = {h: c.most_common(1)[0][0] for h, c in self.max_ult.items()}

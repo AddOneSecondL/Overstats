@@ -338,7 +338,7 @@
   window.replayPreview = {
     resource,
     scene: () => timeline?.scene(),
-    ultimateIcon: (hero, method) => timeline?.ultimateIcon?.(hero, method),
+    abilityIcon: (hero, method) => timeline?.abilityIcon?.(hero, method),
     setActive(value) {
       if (active === value) return;
       active = value;

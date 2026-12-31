@@ -19,8 +19,15 @@ from .format import (Locator, MAX_JSON, check_part, parts, parse_manifest, recor
                      require, unpack_chunk)
 
 BUILD = 156318
-ORIGINS = ("https://ow-replays.necdn.leihuo.netease.com",
-           "https://ow-replays-chengdu.necdn.leihuo.netease.com")
+# Only verified CN replay origins. Advance on a missing manifest, never
+# redirect a segment request or carry credentials between hosts.
+REGIONS = {
+    "https://ow-replays.necdn.leihuo.netease.com": "杭州",
+    "https://ow-replays-chengdu.necdn.leihuo.netease.com": "成都",
+    "https://ow-replays-shenzhen.necdn.leihuo.netease.com": "深圳",
+    "https://ow-replays-beijing.necdn.leihuo.netease.com": "北京",
+}
+ORIGINS = tuple(REGIONS)
 # Optional read-only source for workstations with the older offline archive.
 LEGACY = library.ROOT.parent / "research" / "ow_replay_lookup" / "local"
 MODES = {20: "攻防作战", 21: "运载目标", 22: "攻击 / 护送", 23: "占领要点",
@@ -95,11 +102,14 @@ def acquire(loc, progress, legacy=LEGACY, transport=None):
             directory, raw, doc = local
         else:
             directory = None
-            for origin in ORIGINS:
+            for index, origin in enumerate(ORIGINS, 1):
+                progress(f"查找回放清单（{REGIONS[origin]} {index}/{len(ORIGINS)}）", 2)
                 raw = _fetch(client, origin + loc.relative, MAX_JSON, manifest=True)
                 if raw is not None:
                     break
-            require(raw is not None, "未找到国服 156318 回放，请检查实例号、版本和回放有效期。")
+            require(raw is not None,
+                    f"已查的 {len(ORIGINS)} 个国服节点都没有这局的 {loc.build} 回放清单（404）。"
+                    "请核对实例号和版本。若游戏内仍可播放，可能还有未支持的节点。")
             doc, _ = parse_manifest(raw, loc)
             base = origin + loc.relative.rsplit("/", 1)[0] + "/"
         require(doc["header"]["tickMS"] == 16, "当前仅支持 16 毫秒帧间隔的回放。")
