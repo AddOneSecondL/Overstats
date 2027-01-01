@@ -1970,6 +1970,13 @@ class OverstatsHTTPServer(ThreadingHTTPServer):
         logger.exception("HTTP handler failed")
 
 
+class _LocalWebHTTPServer(OverstatsHTTPServer):
+    # A reload can open both the dashboard and replay frame's connections
+    # before Windows releases the previous page. The default backlog is 5
+    # on Python 3.12, smaller than a single browser's connection pool.
+    request_queue_size = max(64, OverstatsHTTPServer.request_queue_size)
+
+
 class AsyncRunner:
     def __init__(self) -> None:
         self.loop = asyncio.new_event_loop()
@@ -2021,7 +2028,11 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 "on" if config.enable_database_write else "off")
     async_runner = AsyncRunner()
     from .http_server.local_profile import LocalProfiles, local_origin
+    from .http_server.replay_review import ReplayReviews
+    from .http_server.replay_ai import ReplayAI
     local_profiles = LocalProfiles(service.dashen_request_queue)
+    replay_ai = ReplayAI()
+    replay_reviews = ReplayReviews(replay_ai)
     from .http_server import runtime_settings
     def stream_default():
         if "OVERSTATS_USE_STREAM_RESPONSE" in os.environ:
@@ -2134,7 +2145,13 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
             self._set_metrics_context(path if path.startswith("/api/v2/") else None)
             if path == "/ui/replays/import":
                 from .http_server.replays.importer import handle_request
-                handle_request(self)
+                handle_request(self, replay_reviews.remember)
+                return
+            if path == "/ui/replays/review":
+                replay_reviews.handle_request(self, async_runner.run)
+                return
+            if path == "/ui/replays/review-ai":
+                replay_ai.handle_request(self, async_runner.run)
                 return
             if path == "/ui/local-profile":
                 self.close_connection = True
@@ -4935,7 +4952,7 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
                 self.wfile.write(body + b"\n")
                 return
             self.send_response(status)
-            if self._request_path() == "/ui/local-profile":
+            if self._request_path() in ("/ui/local-profile", "/ui/replays/review", "/ui/replays/review-ai"):
                 self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -4989,7 +5006,8 @@ def create_server(config: APIConfig, *, web=False) -> ThreadingHTTPServer:
             self.wfile.write(b"\r\n")
             self.wfile.flush()
 
-    server = OverstatsHTTPServer((config.host, config.port), OverstatsRequestHandler)
+    server_type = _LocalWebHTTPServer if web else OverstatsHTTPServer
+    server = server_type((config.host, config.port), OverstatsRequestHandler)
     asset_warmup_stop = start_query_tool_asset_warmup(query_tool_config)
     original_server_close = server.server_close
 

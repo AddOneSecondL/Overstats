@@ -17,11 +17,13 @@
 .rp-banner::after {content:"";z-index:-1;background:linear-gradient(95deg,#0a1c32f5 0%,#0b1a3094 34%,#0b192a21 66%,#0b192aa6)}
 .rp-banner h3 {font-size:25px;line-height:1.25;margin:4px 0}
 .rp-banner span {font-size:14px;color:#e0edfa}
-.rp-tabs {gap:4px; padding:4px; border-radius:10px;background:#0b192cbf}
-.rp-tabs button {background:transparent;color:#c9dbee;border:0;font-weight:600}
+.rp-tabs {gap:4px; padding:4px; border-radius:10px;background:#0b192cbf;flex-wrap:wrap}
+.rp-tabs button {background:transparent;color:#c9dbee;border:0;font-weight:600;white-space:nowrap}
 .rp-tabs button[aria-pressed=true] {color:#172e49;background:white}
-.rp-tabs:has(#replayEvents[hidden]):has(#replayTactical[hidden]) {display:none}
-.rp-tabs {flex-wrap:wrap}
+.rp-tabs #replayStats {display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.rp-tabs #replayStats:hover,.rp-tabs #replayStats:focus-visible {color:white;background:#ffffff21}
+.rp-tabs #replayReview {display:inline-flex;align-items:center;gap:5px;color:#ffda9d;background:#643f22a1;white-space:nowrap}
+.rp-tabs #replayReview:hover,.rp-tabs #replayReview:focus-visible {color:#1c2431;background:#ffc474}
 #replaySaveSetting {margin-top:18px}
 #replaySaveHint:not(:empty) {font-size:14px;color:#b32c3d;line-height:1.6;margin-top:8px}
 .rp-import {display:flex;align-items:center;gap:10px;margin-bottom:12px}
@@ -29,6 +31,37 @@
 #replayInstance {flex:1;min-width:0;background:white;border:1px solid #cad9e8;border-radius:8px;
   color:#162949;font:14px var(--mono);padding:10px 12px}
 #replayInstance:focus {outline:2px solid #97c2fb;border-color:var(--accent)}
+#replayScan {display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 12px;
+  border:1px solid #b2cef4;border-radius:8px;background:#f7faff;color:var(--accent);font-weight:600;white-space:nowrap}
+#replayScan:enabled:hover, #replayScan[aria-expanded=true] {border-color:var(--accent);background:#e9f2ff}
+#replayScan[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
+#replayScanDrop {display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;
+  padding:14px 16px;border:1px dashed #8db3e5;border-radius:10px;background:#f8fbff;margin-bottom:12px}
+#replayScanDrop.is-dropping {border-color:var(--accent);background:#e6f1ff;box-shadow:inset 0 0 0 1px var(--accent)}
+.rp-scan-guide {display:grid;gap:4px;color:#264976}
+.rp-scan-guide kbd {font:600 13px var(--mono);padding:1px 5px;border:1px solid #cad9e8;border-radius:4px;background:white}
+.rp-scan-guide span {font-size:13px;color:var(--muted)}
+#replayScanDrop:not(.is-dropping) strong+strong, #replayScanDrop.is-dropping strong:first-child {display:none}
+.rp-scan-actions {display:flex;gap:8px}
+.rp-scan-actions button {border:1px solid #cad9e8;background:white;border-radius:7px;padding:7px 14px;font-size:14px}
+#replayScanPaste {color:var(--accent);font-weight:600}
+.rp-scan-actions button:hover {border-color:var(--accent);color:var(--accent)}
+#replayPasteHint:empty {display:none}
+#replayPasteHint {flex-basis:100%;font-size:13px;color:#a63237}
+#replayScanResult {background:white;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;
+  padding:9px 13px;font-size:13px;color:#315070}
+.rp-scan-head, .rp-scan-row {display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
+.rp-scan-head {flex-wrap:nowrap;justify-content:space-between}
+#replayScanClose {background:transparent;border:0;padding:2px 4px;white-space:nowrap;color:var(--accent)}
+#replayScanResult[data-error] #replayScanMessage {color:#b32c3d}
+#replayScanRows {max-height:34vh;overflow:auto}
+.rp-scan-row {margin-top:6px;max-width:100%}
+button.rp-scan-row {width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:white;text-align:left}
+button.rp-scan-row:is(:hover,:focus-visible,[aria-pressed=true]) {border-color:var(--accent);background:#edf5ff;outline-offset:-2px}
+.rp-scan-row strong {color:var(--accent);min-width:65px}
+.rp-scan-row code {overflow-wrap:anywhere;color:var(--text);font-size:14px}
+.rp-scan-row canvas {max-width:100%;height:auto;image-rendering:pixelated;border:3px solid #242735;border-radius:3px}
+.rp-scan-row small {margin-left:auto;color:var(--accent);font-size:13px}
 #replaySubmit {padding:9px 16px;font-size:14px;white-space:nowrap}
 #replayStorage {color:#29405b;font-size:14px;cursor:pointer;background:white;padding:9px 12px;border:1px solid #cad9e8;border-radius:8px;white-space:nowrap}
 #replayStorage:hover {color:var(--accent);border-color:var(--accent)}
@@ -53,14 +86,31 @@
   .rp-banner h3 {font-size:21px}
   #replayDetail iframe {height:1260px}
 }
-@media(max-width:520px){
+@media(max-width:680px), (min-width:761px) and (max-width:935px){
   .rp-import {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px}
   .rp-import label {display:none}
+  #replayInstance {grid-column:1/-1;width:100%}
+}
+@media(max-width:520px){
   #replayStorage {padding:9px 8px;font-size:13px}
   #replayInstance {width:100%;font-size:12px;padding:10px 8px}
+  #replayScan {font-size:13px;padding:9px 5px;gap:4px}
+  #replayScanDrop {padding:12px}
+  .rp-scan-actions {width:100%}
+  .rp-scan-actions button {flex:1}
   #replaySubmit {padding:9px 11px}
+  .rp-scan-row code {font-size:12px}
+  button.rp-scan-row :is(code, code + canvas) {order:1}
+  button.rp-scan-row code {flex-basis:100%}
   body.show-web .sidebar .module-nav.web-only {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
   .sidebar .module-nav.web-only .module-button {width:100%;min-width:0;text-align:center;justify-content:center}
   .rp-banner {min-height:76px;padding:9px 13px}
   .rp-toolbar button,.rp-tabs button {font-size:13px;padding:7px 9px}
+}
+@media(max-width:580px), (min-width:761px) and (max-width:820px){
+  .rp-tabs:has(#replayReview:not([hidden])) {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));width:100%}
+  .rp-tabs button {grid-column:span 2;padding-inline:4px}
+  .rp-tabs :is(#replayStats,#replayReview) {grid-column:span 3}
+  .rp-tabs #replayBuild {grid-column:1/-1}
+  .rp-tabs #replayReview {justify-content:center}
 }

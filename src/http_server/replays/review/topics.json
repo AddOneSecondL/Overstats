@@ -1,0 +1,39 @@
+{
+  "global": [
+    {"id":"round_trace","title":"回合关键片段","verdict":"事实","needs":[["source.inventory:rows"],["combat.hit:death_ref"]],"question":"每回合挑一段值得回看的连续减员或反击，呈现人物、先后与可见的目标进度。每条引用同一回合的 CNT_R、相应 EV 和实际用到的目标帧。不要凭减员判整团胜负、先手或责任。"},
+    {"id":"ult_trace_global","title":"大招与减员时序","verdict":"事实","needs":[["ult.mark:label"],["combat.hit:death_ref"]],"question":"找同回合开大标记与附近的减员，说明谁先谁后、有什么值得进一步看的决策。若无命中或能量佐证，不推定技能生效、浪费或直接导致死亡。"},
+    {"id":"coverage","title":"数据覆盖与结论范围","verdict":"事实","needs":[["source.coverage:slots","quality.samples:channel,observed"],["source.inventory:rows","quality.samples:channel,conflicts"]],"question":"哪些回合、人数、来源可读，哪些缺失会改变结论？指出旧包补位、时钟和回合外记录。只报告数据质量，不能从事件行数判断发挥。"},
+    {"id":"result","title":"胜负主线与阶段差异","verdict":"判断","needs":[["round.result:result"],["objective.delta:delta,unit"]],"question":"逐回合说明目标怎样推进、何时被阻断。攻守交换、闪点转场、控制分图分别比较。找出对最终结果贡献最大的阶段和反例。"},
+    {"id":"tempo","title":"团战节奏与先手质量","verdict":"判断","needs":[["fight.record:won,lost,eligible"],["fight.opening:category,opportunities,converted"]],"question":"双方是先手稳定、反打获益，还是优势后失守？同时引用次数和可比机会数，单抓、强制续点、未决交锋不能混算。"},
+    {"id":"turn","title":"关键团与走势转折","verdict":"判断","needs":[["fight.swing:before_diff,after_diff"],["fight.result:result"],["local.finding"]],"question":"选出有证据的一至三次转折，从局部动作连到人数、目标和后续资源。指出改变最早发生在哪里，不能只举团末尾刀。"},
+    {"id":"composition","title":"阵容与换人调整","verdict":"判断","needs":[["roster.period:hero,from_tick,to_tick"],["fight.result:result"]],"question":"按具体阵容时段对比接战距离、前后排职责与针对关系。威能和换人需对比前后同类威胁，不以最后阵容代表整局。"},
+    {"id":"space","title":"队形与火力覆盖","verdict":"判断","needs":[["space.formation:isolated_s,valid_s"],["space.pressure:affected"]],"question":"哪些路线、高台、侧翼或阵型反复制造了压力？核对实质威胁与收益，区分主动牵制、出生返场与失联。无视线不推断安全。"},
+    {"id":"role","title":"三类职责与团队协同","verdict":"判断","needs":[["roster.period:role"],["combat.summary:active_s"],["life.summary:active_s"]],"question":"重装是否换到空间且能接应，输出能否把火力转化为减员，支援是否保住关键窗口？按实际在场时长、分工和机会比较，不按面板数值排锅。"},
+    {"id":"economy","title":"整局大招运营","verdict":"判断","needs":[["ult.bank:ready_before,spent,ready_after"],["ult.summary:confirmed,complete_cycles"]],"question":"比较关键团前后的库存和资源交换。拆分持有、重叠、反制、下团缺口及换人重置，规划下次先手组合和后手保留。未开不等于浪费。"},
+    {"id":"ability","title":"小技能与威能习惯","verdict":"判断","needs":[["ability.summary:casts,opportunities,used_in_window"]],"question":"同英雄同类威胁下，哪些技能反复提前、重复、漏用或成功解围？报告可用机会和未知数，缺威能时间线不评价选取效果。"},
+    {"id":"conversion","title":"控图、目标与再集结","verdict":"判断","needs":[["objective.conversion:eligible,converted"],["fight.reset:delay_s"]],"question":"比较赢团后推进、换点与占位，输团后迟死及再集结。考虑强制拖延与实际可转化时间，指出下一次如何分工。"},
+    {"id":"highlights","title":"全局明星球与共同贡献","verdict":"明星球候选","needs":[["local.star"],["fight.result:result"]],"question":"从局部亮点中筛选影响人数、空间、资源或目标的代表操作。列执行者、铺垫者及后果，可多人或空缺。未覆盖其他团时限为已看片段，不宣称全场最佳。"},
+    {"id":"risks","title":"反复出现的高代价选择","verdict":"风险候选","needs":[["local.risk"],["life.summary:eligible_fights"]],"question":"只汇总至少两团独立证据支持的同类问题。区分开团者决策、跟进窗口、支援限制和撤退责任，复核强制触点与收益型死亡。"},
+    {"id":"training","title":"按玩家给下局任务","verdict":"训练建议","needs":[["opportunity.summary:opportunities,successes,action"],["local.finding"]],"question":"按目标玩家给一项保留动作和一项改进。写出触发条件、具体动作、下一局达标标准及现有次数。零机会不算比例，不给无依据的胜率预测。"}
+  ],
+  "local": [
+    {"id":"timeline","title":"命中、血线与终结还原","verdict":"事实","needs":[["combat.hit:amount"],["hp.sample:hp"]],"question":"按原始帧列动作、目标、生命读数与死亡关联。区分同目标连续伤害、控制铺垫和最后一击。只有关联标记时用“关联阵亡”，不得推定爆头或整团结果。"},
+    {"id":"position","title":"落点、地形与高度","verdict":"事实","needs":[["position.sample:x,y,z"]],"question":"列关键帧前后的三维位置与变化。水平重合与同层贴身分开，坐标 Y 不等于离地高度。坐标可能相对载具，禁止仅凭位置认定看得到、救得到。"},
+    {"id":"formation","title":"站位、掩体与退路","verdict":"判断","needs":[["space.distance:horizontal_m,dy_m"],["space.cover:exit_feasible"],["space.support:can_help"]],"question":"在接战前检查最近队友、威胁方向、掩体、支援可达、技能退路。换角前后对比，指出可行替代点和牺牲了什么，保留绕后或牵制的解释。"},
+    {"id":"opening","title":"谁开团、何时能开","verdict":"判断","needs":[["fight.interval:first_contact_tick,commit_tick"],["fight.balance:a_ready,b_ready"],["fight.arrival:first_action_tick"]],"question":"分清最早接触、首次不可轻易撤回的投入、首次有效跟进。比较当时人数、敌方关键资源、目标时钟和队友可达性。没有完整开头不能指定整团开团者。"},
+    {"id":"follow","title":"跟进、控制和集火","verdict":"判断","needs":[["combat.follow:setup_tick,eligible"],["combat.focus:attackers"]],"question":"找同一目标上的跟进时差、控制覆盖和转火节点。队友被挡、被控或需自保时不能判不跟。区分先手太深、跟进太迟与被敌人有效拆开。"},
+    {"id":"first_loss","title":"首死、交换与复活","verdict":"判断","needs":[["fight.first_loss:victim"],["life.death:death_ref","trade.pair:trade_tick"]],"question":"认定首个有效减员前先看同刻交换、复活、串联伤害、环境和标记误差。写明谁是死者、终结者、参与者，不能由首死推定责任。"},
+    {"id":"avoidable","title":"可避免失误与阵亡","verdict":"可避免失误候选","needs":[["life.death:death_ref"],["state.view:observed_cue"],["state.control:can_act"],["space.cover:exit_feasible"],["ability.ready:ready"],["objective.clock:remaining_s,overtime"]],"question":"从死前可知威胁出发，指出还能操作的确切帧、可行替代路线或技能、预期收益及代价。无选择、被控、强制续点、有效换人或未知视野均需降为待补证，不推断故意送。"},
+    {"id":"star","title":"明星球、救场和空间贡献","verdict":"明星球候选","needs":[["combat.hit:death_ref","combat.heal:survived","ability.effect:effect","space.pressure:affected"],["fight.swing:before_diff,after_diff","objective.delta:delta,unit"]],"question":"比较动作前后的人数、空间和目标变化。注明共同贡献者、敌方可反制手段与成本。收残局或已锁定胜势时不单独授功，救援和占位也能入选。"},
+    {"id":"health","title":"治疗净变化与救援边界","verdict":"事实","needs":[["combat.health_gain:delta"],["hp.sample:hp","state.pools:base"]],"question":"描述受伤与回血先后，记录所有权不明或多来源同时发生的情况。不能按净增分摊治疗，也不能由距离判断辅助责任。"},
+    {"id":"save","title":"支援分配与保护","verdict":"判断","needs":[["combat.heal:survived"],["space.support:can_help"],["hp.sample:hp"]],"question":"比较同时遇险者、保人技能、控制与可达窗口。说明谁获得支援、解除了什么威胁、另一目标的机会成本，考虑自保和其他救援来源。"},
+    {"id":"ult_trace","title":"开大标记与能量变化","verdict":"事实","needs":[["ult.mark:label"],["ult.charge:pct"]],"question":"仅还原同玩家同英雄本段可见的读满、开大标记和归零。区分最早观测与实际充满，缺前序、换人、被打断或自动补零时不猜持有时间。"},
+    {"id":"ult_use","title":"本团开大、叠交和反制","verdict":"判断","needs":[["ult.cycle:cast_tick,confirmed"],["ult.bank:ready_before,spent"],["ult.exchange:order","fight.swing:resource_change"]],"question":"逐个看大招解决的威胁、是否已有同类覆盖、是否有反应时间和追加收益。区分预定组合、必要反制与无效追加，带出下团代价。"},
+    {"id":"cooldown","title":"小技能动作与计时对齐","verdict":"事实","needs":[["ability.action:label"],["ability.timer:label"]],"question":"核对同人、同技能和同周期的动作与冷却。可以报告同步标记，不能把两条相加作两次施放，也不能把计时归零当作技能可用。"},
+    {"id":"ability","title":"小技能时机与漏用","verdict":"判断","needs":[["ability.ready:ready"],["ability.opportunity:feasible,available"],["ability.cast:confirmed","ability.effect:effect"]],"question":"核对技能阶段、层数、控制、视角和可行动时间。分析保留、骗出、打断和重复保护，漏用必须先验证有可行机会，反事实说明代价。"},
+    {"id":"objective","title":"争夺、拖延和回防","verdict":"判断","needs":[["objective.state:contested"],["objective.clock:remaining_s,can_touch"],["objective.delta:delta"]],"question":"谁能及时踩点或回车？核对偷点、拖延收益和转场时间，区分必要牺牲与无收益追击。"},
+    {"id":"reset","title":"撤退和再集结","verdict":"判断","needs":[["fight.result:result"],["fight.reset:delay_s"],["life.return:absent_s"]],"question":"何时局面已难挽回，谁能撤、谁应同步重置，延迟死亡如何影响下一团？强制续点、有效换杀和复活要单列。"},
+    {"id":"route","title":"位移、控制与进退窗口","verdict":"判断","needs":[["space.route:from_tick,to_tick"],["state.control:can_act"],["space.cover:exit_feasible"]],"question":"按位移和控制时间顺序分析进场、落点、脱身窗口。区分可主动撤离、强制位移、被控无法行动及为了目标继续作战。"},
+    {"id":"perk","title":"威能选择与英雄调整","verdict":"判断","needs":[["roster.perk:hero,choice"],["roster.period:hero"],["ability.effect:effect","space.pressure:pressure_s"]],"question":"比较选择前后相似情境的威胁、技能作用与路线变化。没有实际触发证据时只提适配性，不能将结果直接归功于威能。"}
+  ]
+}

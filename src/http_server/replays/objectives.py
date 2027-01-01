@@ -222,12 +222,16 @@ def contest(series, start, end, flash):
 FLOAT_MARK = re.compile(r'(?=0001[01]{32})')
 
 
-def push_distance(v, total):
+def push_distance(v, total, hint=None):
     # The running robot changes distance even when the barrier stays behind.
     # Full frames separate this pair. Deltas normally put it 37 bits apart.
     floats = [(m.start()+4,f32(v,m.start()+4)) for m in FLOAT_MARK.finditer(v)]
     hits = {d for i,d in floats if .1 < d < total
             for j,f in floats if j>i and abs(d/total-f)<1e-6}
+    if len(hits) > 1 and hint in hits:
+        # Close to the midpoint a fixed path station can round to the
+        # same fraction. Only the coordinate field follows the lane scores.
+        return hint
     require(len(hits)<=1,'机器人里程不唯一')
     return next(iter(hits),None)
 
@@ -303,7 +307,13 @@ def push(segments):
                 require(entity in (None,e.oid),'大白路线实体不唯一')
                 entity=e.oid
                 walls.snapshot(t,v)
-            distance=push_distance(v,path.total)
+            if not walls.ready:
+                if not r['keyframe']:
+                    midpoint = walls.activate(t,v)
+                    if midpoint is not None:
+                        track.append(path.sample(t,midpoint))
+                continue
+            distance=push_distance(v,path.total,walls.hint if r['keyframe'] else None)
             if distance is None:
                 continue
             if track:
@@ -312,6 +322,7 @@ def push(segments):
             if not r['keyframe']:
                 walls.delta(t,v,distance)
             track.append(path.sample(t,distance))
-    require(track and track[0][0]==start,'起始快照没有可核实的机器人里程')
+    require(track and track[0][0] == (walls.unlock_tick if walls.unlock_tick is not None else start),
+            '起始快照没有可核实的机器人里程')
     return dict(kind='push',start=start,end=t,
                 total=path.total,line=path.line(),track=track,walls=walls.result())

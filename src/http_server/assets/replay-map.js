@@ -1,5 +1,5 @@
-// The index contains only names, world bounds and point anchors. Decode a
-// single full-size image for the current route, or on opening a reference map.
+// Only world bounds, markers and camera presets live in the compact index.
+// Decode images on demand, scoped to the current replay.
 let index;
 async function mapFor(record) {
   if (!index) {
@@ -19,7 +19,10 @@ async function load(area) {
   image.src = "/ui/replays/maps/" + area.key + ".avif";
   try {
     await image.decode();
-    return {...area, image};
+    // Sheets denser than the original 8 px/m need mip filtering at overview
+    // scale. Keep the full bitmap and world bounds for the follow camera.
+    const detailed = image.naturalWidth > area.rect[2] * 8;
+    return {...area, image, detailed, viewpoints: area.views || []};
   } catch {
     // A missing optional map must not prevent playback of the original data.
     return null;
@@ -73,21 +76,40 @@ export function createReplayMap(root, pause, redraw) {
   let request, entry, route, current, scene, offset, pin, drag, hits = [];
   let scale, zoom, dx, dz;
 
+  // The reference dialog and tactical view share a decoded bitmap, even
+  // when both request the same control sector while it is still loading.
+  const sheets = new Map();
+  function sheet(area) {
+    const cached = sheets.get(area);
+    if (cached) return cached;
+    const pending = load(area).then(result => {
+      if (sheets.get(area) !== pending) return null;
+      if (!result) sheets.delete(area);
+      else if (entry.areas.length === 1) {
+        route = result;
+        redraw();
+      }
+      return result;
+    });
+    sheets.set(area, pending);
+    return pending;
+  }
+
   // Do not guess which area a control round played from its ordinal.
   function bind(record) {
     if (box.open) box.close();
+    sheets.clear();
     entry = current = route = scene = null;
     button.hidden = true;
-    const next = request = mapFor(record).then(async map => {
-      if (next !== request || !map) return null;
+    const next = request = mapFor(record).then(map => {
+      if (next !== request || !map) return;
       entry = map;
       button.hidden = false;
-      if (map.areas.length !== 1) return null;
-      const ready = await load(map.areas[0]);
-      if (next !== request) return null;
-      route = ready;
-      if (route) redraw();
-      return route;
+      // Score and event timelines never paint terrain. Wait for a dialog
+      // or tactical view before downloading their full-resolution sheets.
+      if (map.areas.length === 1 && record.kind !== "events" && (record.walls || record.track)) {
+        return sheet(map.areas[0]);
+      }
     });
   }
 
@@ -96,6 +118,7 @@ export function createReplayMap(root, pause, redraw) {
     const [x, z, w, h] = route.rect;
     c.save();
     c.globalAlpha = opacity;
+    if (route.detailed) c.imageSmoothingQuality = "medium";
     c.drawImage(route.image, X(x), Z(z), X(x+w)-X(x), Z(z+h)-Z(z));
     c.restore();
   }
@@ -115,6 +138,7 @@ export function createReplayMap(root, pause, redraw) {
     dz = limit(dz, Math.max(0, (height-h/scale)/2));
     const left = (w-width*scale)/2 + dx*scale, top = (h-height*scale)/2 + dz*scale;
     offset = [left-x*scale, top-z*scale];
+    ctx.imageSmoothingQuality = scene.detailed ? "medium" : "low";
     ctx.drawImage(scene.image, left, top, width*scale, height*scale);
     hits = [];
     ctx.textAlign = "center";
@@ -157,9 +181,7 @@ export function createReplayMap(root, pause, redraw) {
     scene = null;
     canvas.width = 1;
     info.textContent = "载入中…";
-    const prepared = area === entry.areas[0] ? await request : null;
-    if (area !== current) return;
-    const result = prepared || await load(area);
+    const result = await sheet(area);
     if (area !== current) return;
     if (!result) { info.textContent = "底图暂不可用"; return; }
     scene = result;
@@ -176,7 +198,7 @@ export function createReplayMap(root, pause, redraw) {
     choose();
   };
   box.querySelector(".closeMap").onclick = () => box.close();
-  // Remember just the last selected submap for this replay. Release the large canvas.
+  // Remember the selected submap for this replay. Release the large canvas.
   box.onclose = () => {
     if (box.open) return;
     current = drag = null;
@@ -225,13 +247,16 @@ export function createReplayMap(root, pause, redraw) {
   };
   new ResizeObserver(draw).observe(canvas);
   async function tacticalScene() {
-    const pending = request, single = await pending;
+    const pending = request;
+    await pending;
     if (pending !== request || !entry) return null;
-    if (single || entry.areas.length <= 1) return single;
+    if (entry.areas.length === 1) return sheet(entry.areas[0]);
     // Register every control submap in world coordinates. Camera position,
     // not round number, determines which area is visible.
-    const layers = (await Promise.all(entry.areas.map(load))).filter(Boolean);
-    return pending === request && layers.length ? {layers} : null;
+    const layers = (await Promise.all(entry.areas.map(sheet))).filter(Boolean);
+    if (pending !== request || !layers.length) return null;
+    return {layers, detailed: layers.some(a => a.detailed),
+            viewpoints: layers.flatMap(a => a.viewpoints)};
   }
   return {bind, paint, scene: tacticalScene, isOpen: () => box.open};
 }

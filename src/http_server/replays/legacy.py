@@ -11,6 +11,7 @@ import math
 
 from .combat import FIRING_MODES, confirm_hits
 from .motion import HEROES
+from .recovery import label_heals
 
 _MODELS = {name: model for model, name in HEROES.items()}
 
@@ -59,7 +60,7 @@ def refine(data, folder):
     except (OSError, ValueError, KeyError, TypeError, IndexError, csv.Error):
         return False  # The optional export must never invalidate a working HTML replay.
 
-    impacts, casts = defaultdict(set), defaultdict(set)
+    impacts, casts, healing_orbs = defaultdict(set), defaultdict(set), defaultdict(list)
     for e in events:
         t, kind, p, q, label = e[:5]
         if kind == "p":
@@ -68,6 +69,11 @@ def refine(data, folder):
             continue
         node = nodes[e[9]]
         speed, end = flights.get(e[9], (None, None))
+        if node == (0x1C46, 7, 9):
+            healing_orbs[p].append(t)
+        if node in ((0x29A6, 10, 19), (0x29A6, 10, 20)) and any(
+                r[3] == "自动治疗" and r[0] <= t for r in hud["perks"].get(str(p), ())):
+            e[4], e[6] = "自动治疗", "已选自动治疗，肩炮发射状态"
         if "/" in label or label == "未命名动作":
             resolved = FIRING_MODES.get(node)
             if node == (0x251C, 61, 1) and speed and abs(speed-11) < .01:
@@ -100,6 +106,8 @@ def refine(data, folder):
                 for r in pulse:
                     r[4], r[6] = "铃", f"T {t-2} 铃命中后四段回复合计 60"
         if label != "未识别" or e[4] != label:
+            if label == "医疗飞弹 / 愈合冲击" and t in casts[p, "自动治疗"]:
+                e[4], e[6] = "自动治疗", "肩炮发射和治疗同帧，威能已选"
             continue
         if t in casts[q, "急救包"] and e[11] == "急救包窗口":
             e[2], e[4], e[6] = None, "急救包窗口", "同帧拾取急救包，仅计生命净增"
@@ -112,4 +120,5 @@ def refine(data, folder):
         elif (any(r[3] == "复苏屏障" and r[0] <= t for r in hud["perks"].get(str(p), ()))
               and any(0 <= t-r[0] <= 440 for r in hud["cd"].get(str(p), {}).get("屏障发射器", ()))):
             e[4], e[6] = "复苏屏障", "威能已选，屏障展开期间温斯顿为队友持续回复"
+    label_heals(events, None, healing_orbs, impacts)
     return True

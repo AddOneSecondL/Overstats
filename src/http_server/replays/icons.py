@@ -15,7 +15,7 @@ from ...modules.query_tool.service import QUERY_TOOL_PATH, QUERY_TOOL_RUNTIME_PA
 PREFIX = "/ui/replay-icons/"
 _SKILL = "https://ld5.res.netease.com/images/"
 _PERK = "https://d15f34w2p8l1cc.cloudfront.net/overwatch/"
-_ALIASES = {"屏障充能": "粒子屏障", "疾冲充能": "疾冲"}
+_ALIASES = {"屏障充能": "粒子屏障", "疾冲充能": "疾冲", "闪现充能": "闪现", "恢复包充能": "恢复包"}
 _PAGE = Path(__file__).resolve().parents[1] / "assets" / "replay-tactical.html"
 _MARKER = b'<script type="application/json" id="replay-art">'
 _KEY = re.compile(r"[0-9a-f]{24}")
@@ -56,7 +56,8 @@ def _read_catalog(*_versions):
             continue
         for row in hero.get("Loadouts") or ():
             url = str(row.get("IconUrl") or "")
-            if url.startswith(_SKILL) and _SKILL_FILE.fullmatch(url[len(_SKILL):]):
+            if ((url.startswith(_SKILL) and _SKILL_FILE.fullmatch(url[len(_SKILL):])) or
+                    (url.startswith(_PERK) and _PERK_FILE.fullmatch(url[len(_PERK):]))):
                 skills[hero.get("Name"), row.get("Name")] = url
     for choices in (config.get("heroPerkList") or {}).values():
         for item in choices or ():
@@ -67,7 +68,10 @@ def _read_catalog(*_versions):
             if key in art["perk"] and url.startswith(_PERK) and _PERK_FILE.fullmatch(url[len(_PERK):]):
                 perks[key] = url
     for name, (order, fallback, hero) in art["skills"].items():
-        url = skills.get((hero, _ALIASES.get(name, name)), _SKILL + fallback + ".png")
+        # Some skill textures (e.g. Domina-era hero updates) use the same
+        # content-addressed host as perks. QueryTool still stores them as extra.
+        root = _PERK if _PERK_FILE.fullmatch(fallback + ".png") else _SKILL
+        url = skills.get((hero, _ALIASES.get(name, name)), root + fallback + ".png")
         key = _asset_hash(url)
         allowed[key] = (url, "extra")
         art["skills"][name] = [order, key]

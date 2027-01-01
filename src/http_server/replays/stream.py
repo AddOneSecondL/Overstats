@@ -159,9 +159,9 @@ def message(b, tag):
 
 def action_list(b):
     start = b.p
-    for stamp, subtype, code, xyz, related in m.actions(b):
+    for stamp, subtype, code, xyz, related, view_word in m.actions(b, with_view=True):
         yield dict(tag="action", stamp=stamp, subtype=subtype, codes=code,
-                   xyz=xyz, related=related, **raw(b, start))
+                   xyz=xyz, related=related, view_word=view_word, **raw(b, start))
         start = b.p
 
 

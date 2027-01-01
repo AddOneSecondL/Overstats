@@ -1,0 +1,261 @@
+/* Shared by the replay page and the tactical fullscreen document. */
+#replayStatsSheet {
+  --rs-muted:#b0c2d7; --rs-orange:#ffb363;
+  width:min(1310px,97vw); max-width:none; max-height:96dvh; margin:auto; padding:0;
+  border:1px solid #53667d; border-radius:8px; color:#f4f9ff; background:#101c2c;
+  background:linear-gradient(119deg,#192d42 0,#101c2c 55%,#112236);
+  box-shadow:0 26px 80px #030c1ba6; color-scheme:dark; overflow:auto; overscroll-behavior:contain;
+  font:14px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
+}
+#replayStatsSheet::backdrop {background:#081323bd;backdrop-filter:blur(5px)}
+#replayStatsSheet [hidden] {display:none!important}
+#replayStatsSheet :is(button,select,input) {margin:0;font:inherit;color:inherit;cursor:pointer}
+#replayStatsSheet button {padding:0;border:0;background:none;border-radius:3px}
+#replayStatsSheet :is(button,select):focus-visible {outline:2px solid #ffd08d;outline-offset:-2px}
+#replayStatsSheet [data-side] {--rgb:86,209,255;--paint:0,138,203;--stripe:#22cbff}
+#replayStatsSheet [data-side=B] {--rgb:255,129,151;--paint:209,37,77;--stripe:#ff4469}
+#replayStatsSheet [data-side="?"] {--rgb:185,200,233;--paint:94,119,156;--stripe:#aec8fa}
+#replayStatsSheet .rs-head, .rs-title, .rs-scope, .rs-identity, .rs-chart-head, .rs-tip, .rs-times, .rs-side, .rs-who {
+  display:flex;align-items:center
+}
+#replayStatsSheet .rs-head {position:sticky;z-index:2;top:0;background:#15253af7;gap:18px;
+  padding:13px 20px;border-bottom:1px solid #92a8c238}
+.rs-title {flex:1;gap:16px;flex-wrap:wrap}
+.rs-title b {font-size:23px;font-style:italic;letter-spacing:1px;line-height:1.15}
+.rs-title b::before {content:"";display:inline-block;width:5px;height:21px;transform:skewX(-12deg);background:#ff902d;margin-right:10px;vertical-align:-2px}
+.rs-title span,.rs-tip,.rs-note {color:var(--rs-muted);font-size:13px}
+.rs-scope {padding:3px;background:#0b1625;border-radius:5px;gap:3px}
+#replayStatsSheet .rs-scope button {padding:7px 16px;font-weight:600;color:#c3d5e7;white-space:nowrap}
+#replayStatsSheet .rs-scope button:hover {background:#283c55}
+#replayStatsSheet .rs-scope button[aria-pressed=true] {background:#f1f7ff;color:#182e47;box-shadow:0 1px 5px #0003}
+.rs-scope b {margin-left:5px;font:600 13px Consolas,monospace;opacity:.8}
+#replayStatsSheet .rs-close {font-size:26px;width:34px;height:34px;line-height:1;color:#d9e6f6}
+#replayStatsSheet .rs-close:hover {background:#394e66}
+.rs-body {display:grid;grid-template-columns:minmax(0,1fr) clamp(318px,29vw,376px);gap:18px;padding:16px 20px 12px}
+.rs-empty {grid-column:1/-1;margin:0;padding:48px 18px;text-align:center;color:#d7e6f6}
+.rs-teams {min-width:0;align-self:start}
+.rs-team {border-left:4px solid var(--stripe);overflow:hidden;border-radius:3px}
+#replayStatsSheet .rs-grid {display:grid;align-items:center;grid-template-columns:minmax(135px,2.75fr) repeat(var(--fields),minmax(55px,1fr)) minmax(98px,1.9fr);
+  width:100%;padding:0 10px 0 7px;text-align:center;border-radius:0}
+.rs-fields {background:linear-gradient(90deg,rgba(var(--paint),.94),rgba(var(--paint),.44));min-height:34px;
+  font-weight:600;font-size:13px;color:white}
+.rs-side {font-size:16px;gap:12px;padding-left:6px;font-weight:800}
+.rs-side small {font-size:12px;color:#fff;opacity:.9;font-weight:500}
+#replayStatsSheet .rs-fields button {height:100%;border-radius:0;font-size:13px}
+#replayStatsSheet .rs-fields button:hover,
+#replayStatsSheet .rs-fields button[aria-pressed=true] {background:#fff2;box-shadow:inset 0 -2px #fff}
+#replayStatsSheet .rs-player {position:relative;background:linear-gradient(100deg,rgba(var(--paint),.42),rgba(var(--paint),.15));
+  min-height:clamp(39px,5.15vh,51px);border-top:1px solid #c4dcfb20;transition:background-color .12s}
+#replayStatsSheet .rs-player:nth-child(odd) {background-color:#adc9e00a}
+#replayStatsSheet .rs-player:hover {background-color:rgba(var(--rgb),.16)}
+#replayStatsSheet .rs-player[data-selected=true] {background-color:rgba(var(--rgb),.21);box-shadow:inset 0 0 0 2px rgba(var(--rgb),.95)}
+#replayStatsSheet .rs-player button {align-self:stretch}
+.rs-who {min-width:0;gap:8px;overflow:hidden;text-align:left}
+.rs-role {display:flex;flex:0 0 15px;color:#f6faff}
+.rs-role svg {width:15px;height:15px}
+.rs-face {position:relative;display:grid;place-items:center;flex:none;width:32px;height:32px;background:#152a3d;
+  border-radius:50%;outline:1.5px solid rgb(var(--rgb));outline-offset:1px;overflow:hidden}
+.rs-face img {position:absolute;width:100%;height:100%;object-fit:cover;background:linear-gradient(140deg,rgba(var(--paint),.48),#17273d)}
+.rs-names {min-width:0;padding-block:3px}
+.rs-names b,.rs-names small {display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.rs-names b {font-size:14px;letter-spacing:.02em}
+.rs-names small {font-size:11px;color:#d3e1ef}
+.rs-player .rs-number {display:grid;place-items:center}
+#replayStatsSheet .rs-player .rs-number {font-size:15px;font-weight:600;letter-spacing:-.02em}
+#replayStatsSheet .rs-compact {display:none}
+#replayStatsSheet .rs-player .rs-number.rs-focus {color:#fff;background:#fff1;font-weight:800}
+#replayStatsSheet .rs-player .rs-number:hover,#replayStatsSheet .rs-chart-head button:hover {background:#fff2;box-shadow:inset 0 -2px rgb(var(--rgb))}
+#replayStatsSheet .rs-spark {display:block;padding-left:13px;color:rgb(var(--rgb));min-width:0}
+.rs-spark svg {width:100%;height:27px;display:block}
+.rs-vs {display:flex;gap:10px;align-items:center;justify-content:center;
+  height:29px;font:bold italic 17px "Segoe UI",sans-serif;opacity:.94}
+.rs-vs::before,.rs-vs::after {content:"";height:1px;flex:1;background:linear-gradient(to right,#45cfff55,#eff8ff99)}
+.rs-vs::after {background:linear-gradient(to left,#fb496c55,#eff8ff99)}
+.rs-tip {flex-wrap:wrap;gap:6px 16px;margin:10px 0 0;font-size:12px}
+.rs-tip span {color:var(--rs-orange)}
+.rs-note {border-top:1px solid #ffffff18;padding:10px 20px 13px;line-height:1.6;font-size:12px}
+.rs-detail {min-width:0;background:#0c1728b3;border-radius:5px;align-self:start;overflow:hidden;border:1px solid #ffffff19}
+.rs-identity {gap:14px;padding:10px 16px;background:linear-gradient(110deg,rgba(var(--paint),.56),rgba(var(--paint),.06));border-left:4px solid var(--stripe)}
+.rs-identity .rs-face {width:42px;height:42px}
+.rs-identity b {font-size:18px;overflow-wrap:anywhere}
+.rs-identity div span {display:block;font-size:13px;margin-top:3px;color:#e4edf9}
+.rs-chart-head,.rs-times {justify-content:space-between}
+.rs-chart-head {padding:8px 15px}
+#replayStatsSheet .rs-chart-head select {background:#1c3046;border:1px solid #42586f;border-radius:4px;padding:6px 9px}
+.rs-chart-head b {color:rgb(var(--rgb));font:bold italic 27px "Segoe UI",sans-serif}
+.rs-chart {padding:8px 17px 12px 52px}
+.rs-plot {height:clamp(92px,13vh,145px);position:relative;color:rgb(var(--rgb))}
+.rs-plot svg {width:100%;height:100%;display:block;overflow:visible}
+.rs-plot input {position:absolute;inset:0;opacity:0;width:100%;height:100%;padding:0;touch-action:pan-y}
+.rs-plot:focus-within {outline:1px dashed #fcdb9e;outline-offset:3px}
+.rs-y,.rs-times {font:12px/1.2 Consolas,monospace;color:var(--rs-muted)}
+.rs-y {position:absolute;right:calc(100% + 7px);transform:translateY(-50%);white-space:nowrap}
+.rs-times {margin-top:10px}
+.rs-point {color:white;margin:10px 0 0 -35px;text-align:center;font-size:13px;font-weight:600}
+.rs-cross {position:absolute;top:0;bottom:0;border-left:1px solid #e1f2ff94;pointer-events:none}
+.rs-cross::before {content:"";position:absolute;top:var(--y);transform:translate(-57%,-50%);width:7px;height:7px;
+  background:white;border-radius:50%;box-shadow:0 0 0 3px rgba(var(--rgb),.4)}
+.rs-values {display:grid;grid-template-columns:repeat(3,1fr);gap:2px;padding:0 10px 10px}
+#replayStatsSheet .rs-values button {padding:7px 0;display:grid;gap:1px;text-align:center;background:#caddfa0a}
+#replayStatsSheet .rs-values button[aria-pressed=true],#replayStatsSheet .rs-values button:hover {background:rgba(var(--paint),.33);color:rgb(var(--rgb))}
+.rs-values span {font-size:12px;color:#b9cbde}
+.rs-values b {font-size:17px}
+.rs-values.rs-transfers {grid-template-columns:repeat(4,minmax(0,1fr));padding:9px 9px 0}
+#replayStatsSheet .rs-transfers button[aria-pressed=true] {box-shadow:inset 0 -2px rgb(var(--rgb))}
+.rs-distribution {margin:0 12px 10px;border-top:1px solid #a9c4e236}
+.rs-dist-head,#replayStatsSheet .rs-dist-row {
+  width:100%;display:grid;grid-template-columns:minmax(0,1fr) 60px 58px;align-items:center;
+  gap:6px;padding:5px 6px;font-size:13px;text-align:right;position:relative;
+}
+.rs-dist-head {padding-block:7px;color:var(--rs-muted);font-size:12px}
+.rs-dist-head b {text-align:left;color:white;font-size:14px}
+#replayStatsSheet .rs-dist-row {border-bottom:1px solid #b9d1ee14;min-height:31px}
+#replayStatsSheet button.rs-dist-row:hover,#replayStatsSheet button.rs-dist-row:focus-visible {background:#e6f3ff10}
+.rs-dist-row b {color:rgb(var(--rgb));font-size:13px}
+.rs-peer {display:flex;align-items:center;gap:7px;min-width:0;text-align:left}
+.rs-peer-name {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.rs-peer .rs-face {width:20px;height:20px;outline-width:1px;outline-offset:0}
+.rs-peer small {font-size:11px;color:var(--rs-orange);flex:none}
+.rs-share-bar {position:absolute;bottom:-1px;left:0;height:2px;background:rgb(var(--rgb));border-radius:2px}
+.rs-no-shares {margin:0;padding:10px 0 14px;color:var(--rs-muted);text-align:center;font-size:13px}
+@media(max-height:800px) and (min-width:1051px){
+  #replayStatsSheet .rs-head {padding-block:8px}
+  #replayStatsSheet .rs-player {min-height:36px}
+  .rs-player .rs-face {width:28px;height:28px}
+  .rs-names {padding-block:1px;line-height:1.3}
+  .rs-vs {height:23px}
+  .rs-body {padding-block:10px}
+  .rs-identity {padding-block:10px}
+  #replayStatsSheet .rs-values button {padding-block:4px}
+  #replayStatsSheet .rs-dist-row {min-height:26px;padding-block:3px}
+  .rs-chart {padding-block:4px 8px}
+  .rs-point,.rs-times {margin-top:5px}
+  .rs-chart-head {padding-block:5px}
+}
+@media(max-width:1120px){
+  .rs-body {grid-template-columns:minmax(0,1fr);gap:10px}
+  .rs-detail {display:grid;grid-template-columns:minmax(0,1fr) minmax(305px,1fr)}
+  .rs-identity {grid-column:1/-1}
+  .rs-chart-head {grid-column:1;grid-row:2}
+  .rs-chart {grid-column:1;grid-row:3}
+  .rs-secondary {grid-column:1;grid-row:4;padding:0 12px 12px}
+  .rs-transfers {grid-column:2;grid-row:2}
+  .rs-distribution {grid-column:2;grid-row:3/5;margin-top:9px}
+  .rs-detail:not(:has(.rs-transfers)) .rs-secondary {grid-column:2;grid-row:2;padding:8px 12px}
+}
+@media(max-width:760px){
+  #replayStatsSheet .rs-head {flex-wrap:wrap;padding:10px;gap:10px}
+  .rs-title {gap:5px 12px}
+  .rs-title b {font-size:18px}
+  .rs-title span {font-size:12px}
+  .rs-scope {order:3;width:100%}
+  #replayStatsSheet .rs-scope button {flex:1;padding:7px 4px}
+  .rs-body {padding:10px 8px}
+  .rs-detail {display:block}
+  .rs-values {padding:0 10px 10px}
+  .rs-values.rs-transfers {padding:8px 6px 0}
+  .rs-transfers b {font-size:15px}
+  .rs-distribution {margin-inline:8px}
+  .rs-dist-head,#replayStatsSheet .rs-dist-row {grid-template-columns:minmax(0,1fr) 48px 50px;gap:4px}
+  #replayStatsSheet .rs-grid {grid-template-columns:minmax(100px,1fr) 78px minmax(72px,.7fr);padding:0 6px}
+  #replayStatsSheet .rs-grid .rs-number {display:none}
+  #replayStatsSheet .rs-grid .rs-compact {display:grid;min-width:0}
+  #replayStatsSheet select.rs-compact {color:white;background:#172d47;border:1px solid #dce8f566;padding:3px 1px;border-radius:4px;font-size:12px}
+  .rs-role {display:none}
+  #replayStatsSheet .rs-who {gap:7px;padding-left:3px}
+  .rs-face {width:26px;height:26px}
+  .rs-trend-title {font-size:11px}
+  .rs-note {padding:10px}
+}
+
+/* Each branch and its leaves share a center line, even after wrapping or folding. */
+#replayStatTree {
+  --edge:1.5px solid #69839f; --gap:20px;
+  width:min(1030px,94vw);max-width:none;max-height:88dvh;margin:auto;padding:0;
+  font:inherit;font-variant-numeric:tabular-nums;color:inherit;border:1px solid #627891;
+  background:#112034;border-radius:9px;overflow:hidden;box-shadow:0 22px 90px #030a17aa
+}
+#replayStatTree[open] {display:flex;flex-direction:column}
+#replayStatTree::backdrop {background:#030e1dbb;backdrop-filter:blur(4px)}
+.rt-head,.rt-tools {display:flex;align-items:center;gap:15px;padding:13px 22px;flex:none}
+.rt-head {background:linear-gradient(110deg,rgba(var(--paint),.5),#1c324c 74%);border-left:4px solid var(--stripe)}
+.rt-head .rs-face {width:42px;height:42px}
+.rt-title {display:grid;min-width:0;flex:1;gap:3px}
+.rt-title b {font-size:21px;font-style:italic;letter-spacing:.04em}
+.rt-title strong {margin-left:12px;letter-spacing:0;color:#fff;font-size:1.08em}
+.rt-title span {font-size:13px;color:#deedff;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#replayStatTree .rt-close {color:#ebf4ff;font-size:28px;width:36px;height:36px;line-height:1}
+#replayStatTree .rt-close:hover {background:#ffffff20}
+.rt-tools {padding-block:10px;justify-content:space-between;border-bottom:1px solid #ffffff18}
+.rt-tools .rs-scope {display:flex}
+.rt-hint {flex:1;color:var(--rs-muted);font-size:13px}
+#replayStatTree .rt-expand {color:rgb(var(--rgb));padding:6px 10px;border:1px solid rgba(var(--rgb),.35);font-weight:600;font-size:13px}
+#replayStatTree .rt-expand:hover {background:rgba(var(--rgb),.1)}
+.rt-scroll {overflow:auto;overscroll-behavior:contain;background:radial-gradient(ellipse at 0 50%,rgba(var(--paint),.1),transparent 66%),#0c1828}
+.rt-tree,.rt-branch {display:grid;align-items:center}
+.rt-tree {grid-template-columns:17% minmax(0,1fr);padding:20px 24px;min-height:260px}
+.rt-root {text-align:center;display:grid;gap:5px;background:linear-gradient(115deg,rgba(var(--paint),.37),rgba(var(--paint),.14));
+  box-shadow:inset 0 0 0 1px rgba(var(--rgb),.44);border-radius:6px;padding:18px 6px}
+.rt-root b {font:bold italic 33px/1.12 "Segoe UI",sans-serif;color:rgb(var(--rgb))}
+.rt-root span {font-weight:700;font-size:16px}
+.rt-root small,.rt-copy small {color:var(--rs-muted);font-size:12px}
+.rt-branches,.rt-leaves,.rt-branch,.rt-leaf {position:relative;min-width:0;padding-left:var(--gap)}
+.rt-branch {grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);padding-block:6px}
+.rt-leaf {padding-block:4px}
+.rt-branches::before,.rt-leaves::before,.rt-branch::after,.rt-leaf::after {
+  content:"";position:absolute;left:0;top:50%;width:var(--gap);border-top:var(--edge)
+}
+.rt-branch::before,.rt-leaf::before {content:"";position:absolute;left:0;top:0;bottom:0;border-left:var(--edge)}
+.rt-branch:first-child::before,.rt-leaf:first-child::before {top:50%}
+.rt-branch:last-child::before,.rt-leaf:last-child::before {bottom:50%}
+#replayStatTree .rt-card {
+  position:relative;display:flex;align-items:center;gap:10px;min-width:0;width:100%;text-align:left;
+  padding:10px 13px;border-radius:5px;background:#192c42;box-shadow:inset 0 0 0 1px #acc9ec1f
+}
+#replayStatTree button.rt-card {padding-block:14px;background:linear-gradient(110deg,rgba(var(--paint),.24),#1d334c)}
+#replayStatTree button.rt-card[aria-expanded=true] {box-shadow:inset 0 0 0 1px rgba(var(--rgb),.52)}
+#replayStatTree button.rt-card:hover {background-color:rgba(var(--rgb),.14);box-shadow:inset 0 0 0 1px rgb(var(--rgb))}
+.rt-card .rs-face,.rt-icon {width:28px;height:28px;flex:none}
+.rt-icon {object-fit:contain;filter:brightness(0) invert(1)}
+.rt-copy {display:grid;gap:2px;flex:1;min-width:0;overflow-wrap:anywhere}
+.rt-copy small {line-height:1.35}
+.rt-value {font-size:16px}
+.rt-share {min-width:52px;text-align:right;font-size:13px;color:rgb(var(--rgb));font-weight:600}
+.rt-card .rs-share-bar {bottom:0}
+.rt-arrow {font:24px/1 Arial;transition:transform .15s;color:var(--rs-muted)}
+[aria-expanded=true] .rt-arrow {transform:rotate(90deg)}
+@media(max-width:900px){
+  #replayStatTree {--gap:13px}
+  .rt-tree {grid-template-columns:16% minmax(0,1fr);padding:15px 12px}
+  .rt-root b {font-size:25px}
+  #replayStatTree .rt-card {gap:7px;padding-inline:9px}
+  .rt-card .rs-face,.rt-icon {width:22px;height:22px}
+}
+@media(max-width:760px){
+  #replayStatTree {width:96vw;max-height:94dvh}
+  .rt-head,.rt-tools {padding:9px 12px;gap:8px;flex-wrap:wrap}
+  .rt-title b {font-size:18px}
+  .rt-title span {font-size:12px}
+  .rt-head .rs-face {width:32px;height:32px}
+  .rt-tools .rs-scope {order:0;width:auto}
+  #replayStatTree .rs-scope button {padding:6px 10px}
+  .rt-hint {order:2;flex-basis:100%;font-size:12px}
+  .rt-tree,.rt-branch {display:block}
+  .rt-root {padding:10px;display:flex;align-items:center;gap:10px}
+  .rt-root small {margin-left:auto}
+  .rt-branches::before,.rt-leaves::before {display:none}
+  .rt-branch:first-child::before,.rt-leaf:first-child::before {top:0}
+  .rt-branch:last-child::before {bottom:auto;height:41px}
+  .rt-branch::after {top:41px}
+  #replayStatTree .rt-card {padding-block:9px}
+  #replayStatTree button.rt-card {min-height:68px}
+  .rt-value {font-size:14px}
+  .rt-share {font-size:12px;min-width:46px}
+}
+@media(max-height:490px){
+  #replayStatTree {max-height:97dvh}
+  .rt-head,.rt-tools {padding-block:5px}
+  .rt-title b {font-size:16px}
+  .rt-head .rs-face {width:29px;height:29px}
+  #replayStatTree .rs-note {padding-block:5px}
+}

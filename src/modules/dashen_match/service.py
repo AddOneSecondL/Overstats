@@ -983,6 +983,39 @@ class DashenMatchModule:
 
         return detail_root
 
+    @staticmethod
+    def review_model() -> str:
+        """Expose readiness without returning the configured endpoint or credentials."""
+        url = str(getattr(app_config, "ANALYSIS_BASE_URL", "") or "").strip()
+        if url and _sanitize_api_key(getattr(app_config, "ANALYSIS_API_KEY", "")):
+            return _analysis_model_for_base_url(url)
+        return ""
+
+    async def request_review_json(self, messages: List[Dict[str, str]]) -> Optional[Dict[str, Any]]:
+        """Shared transport for match commentary and tactical replay analysis."""
+        model = self.review_model()
+        if not model:
+            raise RuntimeError("未启用 AI 分析")
+        base_url = str(app_config.ANALYSIS_BASE_URL).strip()
+        api_key = _sanitize_api_key(app_config.ANALYSIS_API_KEY)
+        payload = {"model": model, "temperature": 0.2, "messages": messages}
+        for attempt in range(2):
+            try:
+                response = await asyncio.wait_for(
+                    self._call_openai_compatible(self._chat_completion_url(base_url), api_key, payload),
+                    timeout=75,
+                )
+                return _parse_analysis_json(_extract_llm_message_content(response))
+            except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                transient = status in (502, 503, 504) or isinstance(exc, (httpx.TransportError, asyncio.TimeoutError))
+                logging.getLogger("overstats").warning(
+                    "Review unavailable (attempt %d, %s, status %s)", attempt + 1, type(exc).__name__, status,
+                )
+                if not transient or attempt:
+                    raise
+                await asyncio.sleep(1)
+
     async def _build_ai_analysis(
         self,
         *,
@@ -991,9 +1024,8 @@ class DashenMatchModule:
         target_id: str,
         use_cache: bool = True,
     ) -> Dict[str, Any]:
-        base_url = str(getattr(app_config, "ANALYSIS_BASE_URL", "") or "").strip()
-        api_key = _sanitize_api_key(getattr(app_config, "ANALYSIS_API_KEY", ""))
-        if not base_url or not api_key:
+        model = self.review_model()
+        if not model:
             return {}
 
         scores = calculate_match_scores(match_data)
@@ -1004,31 +1036,14 @@ class DashenMatchModule:
         for key, value in {"target_id": "本人", **scores}.items():
             persona = persona.replace("{" + key + "}", str(value))
         review = prepare_review(match_data, all_player_details, target_id, carry, scores, persona)
-        model = _analysis_model_for_base_url(base_url)
         # Cache anonymous prose only. Rebuild names, images, ranks and grades on each request.
         key = (model, review.prompt)
         comments = _cache_get(_REVIEW_CACHE, key) if use_cache else None
         if comments is None:
-            payload = {"model": model, "temperature": 0.2,
-                       "messages": [{"role": "user", "content": review.prompt}]}
-            # A single transient retry, bounded well below the old five-minute wait.
-            for attempt in range(2):
-                try:
-                    response = await asyncio.wait_for(
-                        self._call_openai_compatible(self._chat_completion_url(base_url), api_key, payload),
-                        timeout=75,
-                    )
-                    break
-                except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
-                    status = getattr(getattr(exc, "response", None), "status_code", None)
-                    transient = status in (502, 503, 504) or isinstance(exc, (httpx.TransportError, asyncio.TimeoutError))
-                    logging.getLogger("overstats").warning(
-                        "Match review unavailable (attempt %d, %s, status %s)", attempt + 1, type(exc).__name__, status,
-                    )
-                    if not transient or attempt:
-                        return {}
-                    await asyncio.sleep(1)
-            parsed = _parse_analysis_json(_extract_llm_message_content(response))
+            try:
+                parsed = await self.request_review_json([{"role": "user", "content": review.prompt}])
+            except (httpx.HTTPError, asyncio.TimeoutError, OSError, ValueError, RuntimeError):
+                return {}
             if not parsed:
                 logging.getLogger("overstats").warning("Match review returned invalid JSON")
                 return {}

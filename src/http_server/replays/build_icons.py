@@ -22,7 +22,8 @@ COMMON = {
 }
 # Only include finishers that have no QueryTool IconUrl. The other abilities
 # share their on-demand artwork with the tactical cooldown display.
-FINISHERS = {("安燃", "焚身焰"), ("卡西迪", "闪光弹"), ("西拉", "震地手雷")}
+FINISHERS = {("安燃", "焚身焰"), ("卡西迪", "闪光弹"), ("西拉", "震地手雷"), ("西拉", "追踪弹"),
+             ("渣客女王", "锯齿利刃（格雷西）")}
 
 
 def build():

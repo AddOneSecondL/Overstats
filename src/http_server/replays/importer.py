@@ -277,16 +277,22 @@ def run(loc, save, progress, *, root=library.LIBRARY, legacy=LEGACY, transport=N
                 _, assets = library.tactical_assets(tactical)
             except (OSError, ValueError, KeyError):
                 record["warnings"].append("战术底图不可用。")
-    if not assets and record["players"]:
+    if record["players"]:
         from .tactical import Match
         try:
             match = Match(record).scan(_primary(doc, files, progress, [], tactical=True))
             progress("生成战术图层与时间轴", 96)
-            assets, stats = match.finish(mode)
+            if assets:
+                # Preserve the calibrated legacy map and events for King's Row.
+                data = json.loads(library._inflate(assets["tactical.gz"]))
+                match.add_geometry(data)
+                assets["tactical.gz"] = gzip.compress(library._encode(data), compresslevel=4, mtime=0)
+            else:
+                assets, stats = match.finish(mode)
         except (ValueError, IndexError, KeyError, ArithmeticError) as exc:
             if rebuild:
                 raise ValueError("未能生成战术数据，原回放已保留。") from exc
-            record["warnings"].append("此局未能生成战术数据。")
+            record["warnings"].append("此局未能补充瞄准和落点。" if assets else "此局未能生成战术数据。")
     if cached and not assets:
         require(not rebuild, "没有可用的玩家轨迹，原回放已保留。")
         return {"item": cached, "source": "saved"}
@@ -317,7 +323,7 @@ def run(loc, save, progress, *, root=library.LIBRARY, legacy=LEGACY, transport=N
     return result
 
 
-def handle_request(handler):
+def handle_request(handler, remember=None):
     """One progress stream per import. The last line holds the preview or an error."""
     from http import HTTPStatus
 
@@ -368,6 +374,8 @@ def handle_request(handler):
         except Exception:
             emit({"error": "该回放格式尚未支持，导入失败。"})
         else:
+            if remember and result.get("assets"):
+                remember(result)
             emit(result)
     except ConnectionError:
         pass

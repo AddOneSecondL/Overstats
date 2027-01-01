@@ -4,11 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Overstats 控制面板</title>
+    <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/ui/app.css" />
     <link rel="stylesheet" href="/ui/match-picker.css" />
     <link rel="stylesheet" href="/ui/hero-cloud.css" />
     <link rel="stylesheet" href="/ui/rank-history.css" />
     <link rel="stylesheet" href="/ui/replay.css" />
+    <link rel="stylesheet" href="/ui/replay-stats.css" />
+    <link rel="stylesheet" href="/ui/replay-ai.css" />
   </head>
   <body>
     <div class="app-shell">
@@ -206,17 +209,43 @@
         <section class="web-only hidden" id="replayPanel" data-preview-module="replay" aria-label="回放数据">
           <div class="rp-toolbar">
             <h2>回放数据</h2>
+            <button type="button" id="replayAISettings" aria-haspopup="dialog">复盘 AI 设置</button>
             <label>录像 <select id="replayChoice" aria-label="选择回放" disabled></select></label>
             <button type="button" id="replayRefresh">刷新列表</button>
             <button type="button" id="replayExpand">全屏</button>
           </div>
           <form class="rp-import" id="replayImport">
             <label for="replayInstance">实例号</label>
-            <input type="text" id="replayInstance" placeholder="粘贴回放实例号" autocomplete="off"
+            <input type="text" id="replayInstance" placeholder="粘贴实例号，或粘贴、拖入 Console 截图" autocomplete="off"
               aria-label="回放实例号" maxlength="48" required spellcheck="false" />
+            <button type="button" id="replayScan" aria-expanded="false" aria-controls="replayScanDrop" title="拖入截图、按 Ctrl+V 粘贴或选择 PNG">
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 2H2v5m11-5h5v5M2 13v5h5m11-5v5h-5M5 10h10"/></svg>
+              截图识别
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m2 4 4 4 4-4"/></svg>
+            </button>
+            <input type="file" id="replayScanFile" accept="image/png" hidden />
             <button class="primary-button" type="submit" id="replaySubmit">导入回放</button>
             <button type="button" id="replayStorage" title="回放保存设置" aria-haspopup="dialog"></button>
           </form>
+          <div id="replayScanDrop" role="group" aria-label="识别 Console 截图" hidden>
+            <div class="rp-scan-guide">
+              <strong>拖入 Console 截图，或按 <kbd>Ctrl+V</kbd> 粘贴</strong>
+              <strong>松开即可识别截图</strong>
+              <span>截全 InstanceID 表头、数据行和右侧一列。仅在本机识别。</span>
+            </div>
+            <div class="rp-scan-actions">
+              <button id="replayScanPaste" type="button">粘贴截图</button>
+              <button id="replayScanPick" type="button">选择 PNG</button>
+            </div>
+            <span id="replayPasteHint" role="status"></span>
+          </div>
+          <div id="replayScanResult" hidden>
+            <div class="rp-scan-head">
+              <span id="replayScanMessage" role="status"></span>
+              <button type="button" id="replayScanClose" aria-label="收起识别结果">收起</button>
+            </div>
+            <div id="replayScanRows"></div>
+          </div>
           <div id="replayProgressBox" hidden>
             <progress id="replayProgress" max="100" value="0"></progress>
             <span id="replayImportMessage" role="status"></span>
@@ -230,6 +259,10 @@
                 <button type="button" id="replayTimeline" aria-pressed="true">目标时间轴</button>
                 <button type="button" id="replayEvents" aria-pressed="false" hidden>对局事件</button>
                 <button type="button" id="replayTactical" aria-pressed="false" hidden>战术回放</button>
+                <button type="button" id="replayStats" aria-haspopup="dialog" disabled>
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 8h3v7H1zm5.5-7h3v14h-3zM12 5h3v10h-3z"/></svg>数据统计
+                </button>
+                <button type="button" id="replayReview" aria-haspopup="dialog" hidden><svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true" fill="currentColor"><path d="M8 2l2.2 6.1L16 10l-5.8 2.1L8 18l-2.1-5.9L0 10l5.9-1.9zM16 0l1.1 3L20 4l-2.9 1L16 8l-1-3-3-1 3-1z"/></svg>AI 复盘</button>
                 <button type="button" id="replayBuild" hidden>补生成战术回放</button>
               </div>
             </div>

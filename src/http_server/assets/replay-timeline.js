@@ -74,6 +74,23 @@ strong[data-peer] .heroFace{outline:1px solid var(--gold)}
  #players select,#players button{width:100%;padding:7px}
  #players select[hidden]+button{grid-column:1/-1}
 }
+:host{container-name:replayAxis}
+footer:has(#waveMount:not([hidden])){flex-wrap:wrap;row-gap:5px}
+#waveMount{flex-basis:100%;order:-2;font-size:13px}
+footer #waveBar{margin:0}
+footer #waveRail{margin-inline:8px}
+footer:has(#waveRail) #bar{margin:0}
+@container replayAxis (min-width:851px){
+ footer:has(#waveRail){display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;row-gap:2px}
+ footer:has(#waveRail) #waveMount,footer #waveBar{display:contents}
+ footer #waveSummary{grid-column:1/-1;margin-bottom:4px}
+ footer #waveRail{grid-column:2;grid-row:2}
+ footer:has(#waveRail) #bar{grid-column:2;grid-row:3;width:100%}
+ footer:has(#waveRail) :is(#play,#stamp,#speed){grid-row:2/4}
+}
+@container(min-width:791px) and (max-width:850px){
+ footer:has(#waveRail) #bar{order:-1;flex-basis:100%}
+}
 </style><main><section><article><div class="row"><h2 id="title"></h2><b id="value"></b></div>
 <div id="players" role="group" aria-label="事件筛选" hidden>
  <select id="eventType" aria-label="事件类型"></select>
@@ -91,12 +108,13 @@ strong[data-peer] .heroFace{outline:1px solid var(--gold)}
  <button type="button" class="step" id="nextMark" aria-label="下一事件" title="下一事件"></button>
 </div></div>
 <div id="events" aria-labelledby="listTitle"></div><div id="noEvents" role="status" hidden>暂无匹配事件</div></aside></section>
-<footer><button id="play">▶ 播放</button><input id="bar" type="range" aria-label="回放帧"><time id="stamp"></time><select id="speed" aria-label="播放速度"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select></footer>
+<footer><div id="waveMount" hidden></div>
+<button id="play">▶ 播放</button><input id="bar" type="range" aria-label="回放帧"><time id="stamp"></time><select id="speed" aria-label="播放速度"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option><option value="8">8×</option></select></footer>
 </main>`;
 
 const $=id=>root.getElementById(id), put=(id,s)=>$(id).textContent=s;
 const canvas=$('plot'),c=canvas.getContext('2d'),gold='#ffbf60',blue='#50d9ff',red='#ff8884',grey='#879fb5';
-let data,d,t,playing=false,last,carry=0,marks=[],W,H;
+let data,d,t,playing=false,last,carry=0,marks=[],W,H,waveBar;
 const mm=(n)=>String(Math.floor(n)).padStart(2,'0'),clock=x=>mm((x-d.start)*.016/60)+':'+mm(((x-d.start)*.016)%60);
 function idx(a,t){let l=0,r=a.length;while(l<r){let m=(l+r)>>1;if(a[m][0]<=t)l=m+1;else r=m}return l-1}
 function line(x,y,u,v,color,w=1){c.beginPath();c.moveTo(x,y);c.lineTo(u,v);c.strokeStyle=color;c.lineWidth=w;c.stroke()}
@@ -531,6 +549,7 @@ function keepSelectionVisible(){
 new ResizeObserver(keepSelectionVisible).observe($('events'));
 function draw(){
  if(!d)return;size();$('bar').value=t;put('stamp',clock(t)+' · T '+t);
+ waveBar?.update();
  if(eventMode)matchEvents();else if(d.walls)pushMap();else if(d.track)route();else score();
  const panel=$('events'),k=selectedIndex();
  if(panel.dataset.selected===String(k))return;
@@ -624,7 +643,7 @@ function frame(now){
  new ResizeObserver(()=>{if(host.clientWidth && d)draw()}).observe(host);
  window.addEventListener('keydown',event=>{
   if(!d || !host.getClientRects().length || event.defaultPrevented ||
-     event.ctrlKey||event.altKey||event.metaKey||terrain?.isOpen()||document.querySelector('dialog[open]'))return;
+     event.ctrlKey||event.altKey||event.metaKey||terrain?.isOpen()||$('waveSheet')?.open||document.querySelector('dialog[open]'))return;
   const control=event.composedPath()[0];
   if(control.matches('select,textarea,input:not([type=range]),[contenteditable]'))return;
   if(event.code==='Space' && control.tagName!=='BUTTON'){
@@ -634,11 +653,16 @@ function frame(now){
   }
  });
  return {
-  show(record){pause();data=[record];d=record;prepareEvents();terrain?.bind(record);eventMode=record.kind==='events';show(0)},
+  show(record,waves){
+   pause();waveBar=null;
+   const host=$('waveMount');host.hidden=true;host.replaceChildren();
+   data=[record];d=record;prepareEvents();terrain?.bind(record);eventMode=record.kind==='events';show(0);
+   waves?.mountWaves(host,{lo:d.start,hi:d.end,time:clock,tick:()=>t,pause,play:waves.playWave},bar=>{waveBar=bar})
+  },
   async scene(){await mapReady;return terrain?.scene()??null},
   abilityIcon(hero,method){
    const icon=Object.hasOwn(ultimateGlyphs,hero)&&ultimateGlyphs[hero];
-   if(icon&&icon[0]===method)return {src:icon[1],ultimate:true};
+   if(icon&&(icon[0]===method||method==='终极技能'))return {src:icon[1],name:icon[0],ultimate:true};
    const src=finishGlyphs[hero+'|'+method];
    return src?{src,ultimate:false}:null
   },
@@ -723,6 +747,8 @@ const ultimateGlyphs = {
 const finishGlyphs = {
   "卡西迪|闪光弹": "data:image/png;base64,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",
   "安燃|焚身焰": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACMAAAAoCAYAAAB0HkOaAAAEuElEQVR4nL2YbcieYxjHf9d1P4+xN1sZHxhiGeaD5KUUW5PQEMo+0GzD9kh5+aaVEh/4oDzJapPXtBRKq9FasxoWGpqQ1xIpLQ9lxsPD/dy3jnv/YzucXW/3VRx13dd1X/d5Huf/ePufx3lny9c9SkPJgD5wLPAi8BPwuq7fgVy/29VKTEFT6QMd4ADwGXAL8BLwPrAK6GlM9n+AIVg9DhwUgLOAF4BnBDZrC2hYMD3N+QH4UM9/67oVeCqM+c/BECz/cvDt0POoAK0F7gGm5aWhpJUFHAqXeSDKiEA8Aixp46G2YExOGHweyQ+/HwM82CaZ24CZBmYA5yYgXJ+BWAEs1NjGa6QD6yzpaMyFwGkFoXAuOho4v2SNxmD6If6dkjk25q5kfBTPpTOagigCcxQwU8/d4GL3VkfvzgNu0KJVFXN8AriWf3yxTIm3FdgHbAaWl7DquEDU0b6VexTfKjplofOEy0XzDysxx4BdwPNS6mV7B3BpQx6ZCh4xWQQs0NxCrzpCV75b+820lK0GNorQThLYXsOSPRjAuOe3i6XPLDKoqJqe1PsR5c56JaMBmR88WSe/6e7jPxH/3K7NdSwt/ajU8+MDYCLE1t5tAVaGmDeRA4nuXO3GF8Bs5eXqGLIIxhPV3PtN4q0LRHRNwuNjJgveW8XOCtvJuKpu4KEy0tsfALplw4otQAi5fV8jZu7pmq9eaLB2GZipBMywTZjJPLn/LxXAzcBjIWTO1pfreWbZInkCro2cI28sUvO1RRWVJddCgVpv7pujSZPBqrkNF5yS9abHxRP8WiXqjbpHJo7SVR80Zh64RGQUZV4NCFe8LVRNutgpWmS2jE23A/f+6aKTqVwle2qIoVm2oCJMXnW/yv0zKgB3G9DBLLH8RK6t/rpgmR1F5laA8craA7ydhChKpt/q8s4Bf++ktjZ0blZulmh18grwC/Cjvrc9L3n49uSKp3njaSk0t3krkYq7/GfgtaQxb8NFru8P2xfjKfBq7T/GC54/qYt9wZ06UdqYN1uAKNqCvs5F/5lit0HE1K2J9fbw+6thJ4+h6gUWrpJMncKgvD4OL03ZVSVJ6S6dlDf6Gvc58FzoBOM2UFVFvpubh1/2CZaI/pxVxL6n+6fAdxrrLcC96hJj7/yuvOYLp+Lcs1ldwohNfktN1bKaDq6v+0e6dxRO712uBy4GThTYvcBi0UZR7uWqxMfdCSNaZIMs8WTOKtz7VQFIH/9O8pt7bzQZZ2Bs7fsVpkGIPa7vAQ+E7q5IXJEd+lPXx2a7E5px4ys32Od39W6H6MRzbeAqD81DwLNS1K0gMeOEMvEE9rlLkjx0j0yo7fyXUb5Zeet3G7Ap0HhRadppsalcFBZ0QGboTcqrPBZMngy273fqxPinAHpX5hac3OBA5qFYFvTnuqzvfSN0f4cl7YF90kZVxo6gpBdOlFX/3Xk12vnrbDH6qIxbqf8DC3Oz6KztIbOT5ZVSsE/NtL2/TLu680Qq/u4a6bd53wJXiNMiJVSCcZkOHjEF1mYYKOOk44D7Sub7tmI9jv2tZl55QvNt7uHKGQaMieeK542BWqpDv50urdVIvePP1r0ZkVqo79YuXwnEZv0DqS5LBgTEoosAAAAASUVORK5CYII=",
+  "渣客女王|锯齿利刃（格雷西）": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAErklEQVR4nM2YfaiecxjHP/d97jPjHG9jdmReothLmGUtm3l/Ga2EWY6tjaIt5R81ofhnf6CVFH+J4g8ReYvMUEhWo4zUGoUom41hbOHsnOfRVd9rXf3cz3nu+zyPznPV3f32e/n+rpfvdf1+2WV3bKRHJAOawDrgJWAvkOf0DrgMKIANwM16b/QKwD4DA6wCjgdWSJsnGOLJlgIYBU4CHhHQc4EtwDuTBTAz/9LzqLT2qmkMOAgcDYwAG/MOBjezFLq3kzy0zWW+MV0XAx8BC/Tu/7cCB4qSydO7Pzel/qauOgtq6HIZBBYDtwPL9a2RLPYeYCAF6BOPB+AI4DjgVOAs4Hfg5UATUXJNvAS4RCa0PnPkcz5XM2jO5G9gE/B6CvAY4KgAYgg4EZgJnA6cpucZwYdM5gFfBEBR+/3AM+ofxa3Rl1jJnn8AbrQPRRjUJn5Ukx8rMxjQw9XOTWV+8kdY+WFalINyKeTwDwjcP/qG5izzf9eiafl+4OEirHgnsDLxO392J/fgiPcC+EntDTzSmoFbCjyo71OSBbQS6/ellNCIJk4deaJSaJL5wAtBM+OBc9+z+ZcB78bBXNzJL5IDm/PvFx81xFe5vn2dTNgI41m72cCb4jP7147OskAxU/XNND5SRtQDwDXA2cCs0MHlFTmwDeYmjeCsz2YF11hFnmwEd7oeeMMXXZSoeZMupElLO4uAhcApwGMlExQCN0+Dz6wIzrV7H/CegvI3/RtNAZJEmDX4Uddb+he5zrXn4M5Xu+kVwY3JV/v1/FlZozLfcH8jSWkOLvYp1PYC4O0a4FCbqbov0bhTUkztioU0qp0LI7hLjfGBI0vS1XhiffZpUd+r78E0G9WtZpoJuCtUhQxW1Jzn81y+/EGL8Q/JRKoZB3edqGSwhuac9DNVL33KRC1xVNGgd24EcDcBz+m9Cs8h8/2ltpY+z5DWo9vUBhg79wmcpcNnQ97M24wxor6fij8HFBxG+ISArA3Qi4gF2iOsB9aoMnHQOe3FItNkWsjZlaXVBK6dhSLQuzXRyfrvpmklrhXLKHcBHyvtDQXqyroB8ByVUjbY5cCTFaO1CHz6BHChKuh9oWSrVJXnbf79GYrIG4A92ivkcvoysUD4RW0WKX1Z/+/0r5a0Khrd/2aHDLJU31cDO0LNRyBZu38LzNWCXlRQeOVMpwB9A22Rdx6wNpCrFQBPA99of/FhAJnr2f1rjwh8nbRJUvlMCKCXT2cCT2njPCP4igG5VecmvwJXqSA1YJ+rDNup9v0hh9fZAf5HvAhwvrvT9gHKq8jJi0S7yxWRlkmGtRAz5W71G9JCu1GdH9pn2IAPAfcGYH6Y8zPwiWhmsZz+SmAbcDXweBJUdnVNHNywwHk1kUljz6uyXiaTzhcvml+9Hxbp2o1HGl2RQv6yPuRUT/yvAbeonUfgV8C1OkvZVTJe3VOHtpKHNOTPucy6NmjSz1Gc/3bVyQadSK5jCN8HuJk2iCocXNnmpnI26NTEm0UnY3rfLsd3EKn876BSDd4WqoxMhDwcgmVSpRBdOLFuk7mtSqZXAO4X7+1VYFhhSSfpiS6KH2UYpdhpgoHz7NIT8i+jdTJ9uYo1EgAAAABJRU5ErkJggg==",
+  "西拉|追踪弹": "data:image/png;base64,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",
   "西拉|震地手雷": "data:image/png;base64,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",
 };
 // End of replay glyphs.

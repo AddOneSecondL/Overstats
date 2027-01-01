@@ -10,9 +10,11 @@ import re
 import struct
 
 from . import motion as m
+from .deployables import Entities
 from .format import require
 from .objectives import extract
 from .stream import decode_entry, decode_record
+from .skill_geometry import SkillGeometry
 from .. import replay_data as library
 
 PACK = struct.Struct("<hhhBB")
@@ -95,11 +97,14 @@ class Match:
         self.areas = map_areas(record["map_id"])
         self.rect, self.origin, self.scale = register(self.areas)
         self.rows = {p: bytearray(8*self.frames) for p in self.players}
+        self.geometry = SkillGeometry(self.players, self.start, self.end)
         self.signals = Signals(self.players, record["events"])
+        self.entities = Entities()
         self.heroes = [""]
         self.teams, self.roster = {}, []
         self.counts = Counter()
         self.history, self.links, self.owners, self.models = {}, {}, {}, {}
+        self.selected_heroes = {}
         self.slots = {}
         self.footprint = Counter()
         self.has_points = set()
@@ -158,16 +163,59 @@ class Match:
             self.heroes.append(hero)
         flags = int(bool(state.mask & 0x2000)) | (2 if controlled else 0)
         PACK.pack_into(self.rows[p], (tick-self.start)*8, *coords, self.heroes.index(hero), flags)
+        self.geometry.view(p, tick, state)
         self.has_points.add(p)
         self.counts["positions"] += 1
         if not flags & 1:
             self.footprint[round(x*2), round(z*2)] += 1
+
+    def _short_actors(self, tick, data, entries):
+        """Selections and Echo forms can begin and end between keyframes.
+
+        Keep hints separate from movement owners. Never change another
+        actor's motion history just because its player selected a new hero.
+        """
+        spawned = [e for e in entries if e.kind == 1 and e.frame is not None and
+                   self.entities.models.get(e.oid) in m.HEROES]
+        if not spawned:
+            return
+        choices = [(e.oid, self.owners[e.oid], r["new_hero"])
+                   for e in entries if e.oid in self.slots for r in e.notices
+                   if r["tag"] == "2.19" and r["new_hero"]]
+        echoes = [(p, base) for p, (_, base, _) in self.links.items()
+                  if m.HEROES.get(self.models.get(p)) == "回声" and
+                  tick-15 in self.signals.casts.get(p, ())]
+        candidates = defaultdict(list)
+        for e in spawned:
+            model = self.entities.models[e.oid]
+            hero = m.HEROES[model]
+            props = extract(data, e)[1]
+            # Both the new slot record and the actor's own properties must
+            # agree. Names alone cannot distinguish mirror picks.
+            for slot, p, selected in choices:
+                if selected == hero and format(slot, "032b")[::-1] in props:
+                    candidates[p].append((e.oid, hero, "selection_and_slot"))
+            for p, base in echoes:
+                ref = format(base, "032b")[::-1]
+                if hero != "回声" and ref in props[2800:3500] and ref in props[8000:13000]:
+                    candidates[p].append((e.oid, hero, "duplicate_and_actor"))
+        uses = Counter(oid for group in candidates.values() for oid, _, _ in group)
+        for p, group in candidates.items():
+            if len(group) != 1 or uses[group[0][0]] != 1:
+                continue
+            oid, hero, evidence = group[0]
+            self.entities.actor_hints[oid] = (p, hero, evidence)
+            if evidence == "duplicate_and_actor":
+                self.entities.duplicates[oid] = dict(p=p, hero=hero, cast=tick-15, start=tick, end=None)
 
     def frame(self, r, data, entries):
         tick, key = r["field04"], r["keyframe"]
         self.counts["records"] += 1
         if key:
             self.keyframe(tick, data, entries)
+        self.entities.observe(tick, key, entries, self.slots, self.owners)
+        if not key:
+            self._short_actors(tick, data, entries)
         selected = {}
         heroes = {p: m.HEROES.get(model, "未知英雄") for p, model in self.models.items()}
         notices = []
@@ -179,21 +227,34 @@ class Match:
                 for msg in e.notices:
                     if msg["tag"] in ("2.9", "2.19"):
                         self.signals.reset(p, tick)
+                        if msg["tag"] == "2.19":
+                            self.selected_heroes[p] = msg.get("new_hero")
+                    elif msg["tag"] in ("3.0", "3.1"):
+                        speaker = self.owners.get(msg["other"]) or self.owners.get(msg["actor"])
+                        if speaker and (heroes.get(speaker) == "安燃" or msg["words"][3] in (0x9A, 0x486, 0x5A)):
+                            self.signals.cue(tick, speaker, msg["words"][3])
                     elif msg["tag"] in ("2.3", "2.0", "2.8"):
                         notices.append((p, msg))
+                        if msg["tag"] == "2.3":
+                            self.entities.feedback(tick, p, msg)
+                        elif msg["tag"] == "2.0" and msg["slot"] not in self.owners:
+                            self.entities.device_attack(tick, p, msg)
                 for action in e.events:
-                    self.signals.action(p, self.models.get(p), action, tick)
-            if p not in self.links:
-                continue
+                    label = self.signals.action(p, self.models.get(p), action, tick)
+                    self.geometry.launch(tick, p, self.models.get(p), action, label)
             if e.oid in self.slots:
                 if e.frame is not None:
-                    self.signals.slot(p, heroes[p], extract(data, e)[1], key, tick)
-            else:
+                    self.signals.slot(p, heroes.get(p), extract(data, e)[1], key, tick)
+            elif p in self.links:
                 selected[e.oid] = e
                 if e.update and not key:
                     self.update(e, tick)
+        if not key:
+            self.geometry.observe(tick, entries)
+        if notices or (not key and any(e.oid in self.signals.projectiles and e.notices for e in entries)):
+            self.signals.projectile_frame(tick, entries)
         if notices:
-            self.signals.hits(tick, notices, self.owners, heroes)
+            self.signals.hits(tick, notices, self.owners, heroes, self.selected_heroes)
         for p, (active, base, model) in self.links.items():
             oid = base
             if active != base and model == 0x407:
@@ -207,6 +268,8 @@ class Match:
             if e and e.frame is not None:
                 v = extract(data, e)[1]
                 if len(v) >= 22:
+                    if not key and heroes[p] == "查莉娅":
+                        self.entities.cooldowns(tick, p, v)
                     self.signals.actor(p, heroes[p], oid, v, key, tick, self.slots, self.owners, heroes)
 
     def scan(self, segments):
@@ -230,6 +293,47 @@ class Match:
             return self.heroes[self.rows[p][(t-self.start)*8+6]]
         return ""
 
+    def position_at(self, p, t):
+        if self.hero_at(p, t):
+            x, y, z, _, flags = PACK.unpack_from(self.rows[p], (t-self.start)*8)
+            if not flags & 1:
+                return tuple(v/self.scale + o for v, o in zip((x, y, z), self.origin))
+        return None
+
+    def finish_signals(self, rounds):
+        from .statuses import revivals
+
+        hud = self.signals.finish(self.hero_at, rounds, self.position_at, self.teams)
+        # Several pillars are a single deployment. Match the clock to
+        # the deployment, leaving interrupted or missing timelines unlinked.
+        walls = {(a.owner, a.start) for a in self.entities.records
+                 if a.model == 0x932 and a.owner and not a.snapshot}
+        for p, groups in hud["cd"].items():
+            for row in groups.get("冰墙", ()):
+                t = row[0]-312
+                if (row[1] == "美" and (p, t) in walls and
+                        not any(t <= u < row[0] for u in self.signals.stops.get(p, ())) and
+                        not any(t <= b < row[0] for _, b in rounds)):
+                    row[2] = t
+        hud["revivals"] = revivals(self)
+        hud["shields"] = self.entities.finish(self.teams)
+        hud["deployables"] = [a.compact() for a in self.entities.records]
+        self.entities.add_damage(hud, self.teams, self.signals.events)
+        hud["duplicates"] = [dict(actor=oid, **row) for oid, row in self.entities.duplicates.items()]
+        return hud
+
+    def add_geometry(self, data):
+        """Enrich an existing tactical export only if its frame/slot bindings agree."""
+        slots = data.get("slots") or sorted(map(int, data["names"]))
+        require((data["start"], data["end"], data["tick_ms"]) == (self.start, self.end, 16)
+                and all(self.players.get(p) == data["names"][str(p)][0] for p in slots),
+                "回放时间轴或玩家槽位不匹配")
+        data["geometry"] = self.geometry.export(slots)
+        # Calibrated exports keep their original combat events. The new
+        # object feedback is independent of that stream.
+        if all(self.teams.get(p) == data["names"][str(p)][1] for p in slots):
+            self.entities.add_damage(data["hud"], self.teams, data["events"])
+
     def finish(self, mode):
         rec = self.record
         s = self.signals
@@ -251,12 +355,13 @@ class Match:
         objective = {k: v for k, v in rec.items() if k not in ("events", "players", "warnings")}
         rounds = objective.setdefault("rounds", []) or [[self.start, self.end]]
         objective["rounds"] = rounds
-        hud = s.finish(self.hero_at, rounds)
+        hud = self.finish_signals(rounds)
         size = {side: max(sum(self.teams[p] == side for p in group) for _, group in self.roster)
                 for side in ("A", "B")}
         summary = dict(self.counts, version=2, players=len(self.has_points), heroes=len(self.heroes)-1,
                        hp=sum(map(len, s.hp.values())), events=len(s.events), areas=[a["key"] for a in self.areas])
         info = dict(version=2, start=self.start, end=self.end, tick_ms=16, slots=slots, origin=self.origin,
+                    geometry=self.geometry.export(slots),
                     scale=self.scale, map=self.rect, scene=scene, mode=mode, objective=objective,
                     stats=summary, capacity=size, roster=self.roster, heroes=self.heroes, hud=hud,
                     events=s.events, hp=s.hp, participants=s.participants,

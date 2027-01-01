@@ -154,7 +154,10 @@ def resolve_http_ui_asset(path: str) -> Optional[HTTPUIAssetResponse]:
             except (OSError, ValueError):
                 return None
         return None
-    if normalized in {"/ui/replay.css", "/ui/replay.js", "/ui/replay-timeline.js", "/ui/replay-map.js"}:
+    if normalized in {"/ui/replay.css", "/ui/replay.js", "/ui/replay-timeline.js", "/ui/replay-map.js",
+                      "/ui/replay-stats.js", "/ui/replay-stats.css",
+                      "/ui/replay-waves.js", "/ui/replay-review.js", "/ui/replay-review-track.js", "/ui/replay-review.css",
+                      "/ui/replay-ai.js", "/ui/replay-ai.css"}:
         mime = {".js": "application/javascript", ".css": "text/css", ".html": "text/html"}[Path(normalized).suffix]
         return HTTPUIAssetResponse(HTTPStatus.OK, mime + "; charset=utf-8", _read_binary_asset(normalized[4:]))
     if normalized == "/ui/app.js":

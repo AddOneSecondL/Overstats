@@ -70,7 +70,7 @@ class Reader:
         return (self.g(w) ^ sign) - sign
 
 
-def actions(b):
+def actions(b, *, with_view=False):
     # 140B09250 -> 141135350. Unknown code meanings are kept numeric.
     stamp = 0
     while b.g():
@@ -88,7 +88,7 @@ def actions(b):
         else:
             code = (short(), short(), b.g(6), short(), 1 if b.g() else short(), short())
         xyz = b.vec()
-        b.take(32)
+        view_word = b.g(32)
         if b.g():
             b.take(96)
         related = []
@@ -101,7 +101,8 @@ def actions(b):
                 related.append((related[-1] + step) & MASK)
         if b.g():
             b.take(96)
-        yield stamp, subtype, code, xyz, related
+        values = stamp, subtype, code, xyz, related
+        yield (*values, view_word) if with_view else values
 
 
 @dataclass
@@ -318,6 +319,8 @@ class State:
     xyz: tuple
     tick: int
     alternate: int
+    yaw: int = 0
+    pitch: int = 0
 
 
 def motion(b, tick, prev=None):
@@ -330,7 +333,9 @@ def motion(b, tick, prev=None):
     coarse = b.g()
     distance = b.delta()
     stamp = tick if distance is None else (tick - distance) & MASK
-    b.signed()
+    # View deltas use the same reference as XYZ, not necessarily tick - 1.
+    # 65536 units per turn. Positive pitch looks down, yaw 0 points to +Z.
+    pitch = (prev.pitch if prev else 0) + b.signed()
     if not mask & 0x08000000 or mask & 0x06000000:
         raise Invalid("different motion layout")
     alt = stamp
@@ -344,8 +349,9 @@ def motion(b, tick, prev=None):
     for _ in range(2 if alt == stamp else 4):
         if b.g():
             b.take(8)
-    for _ in range(3):
-        b.signed()
+    yaw = (prev.yaw if prev else 0) + b.signed()
+    b.signed()
+    b.signed()
     # 140FABAE0 -> 140FAB800. Width tables 144B02DD0 / 144B02DE0.
     base = prev.xyz if prev else (0, 0, 0)
     scale = 256 if coarse else 1024
@@ -353,7 +359,7 @@ def motion(b, tick, prev=None):
     for axis, old in enumerate(base):
         narrow = axis == 1 and coarse and not mask & 0x80000c
         xyz.append(old + b.signed((7 if narrow else 8, 10, 24)) / scale)
-    return State(mask, tuple(xyz), stamp, alt)
+    return State(mask, tuple(xyz), stamp, alt, (yaw+32768) % 65536-32768, pitch)
 
 
 def linked(item):
