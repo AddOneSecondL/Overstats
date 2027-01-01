@@ -814,7 +814,7 @@ The `/image` endpoint returns `image/png` in the same visual family as quick str
 ```json
 {
   "ok": true,
-  "customer_token": "c2lnbj00OWExMjQ0MDdhNjBkMDhl...",
+  "customer_token": "<customer_token>",
   "resolved": {
     "query": "Gulee#5667",
     "full_id": "Gulee#5667",
